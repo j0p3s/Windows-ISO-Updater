@@ -93,7 +93,9 @@ Start-Process -FilePath $start -WorkingDirectory (Split-Path -Parent $start)
 function Remove-OldUpdateFiles {
     $t = Join-Path $Script:Root 'tools'
     if (-not (Test-Path -LiteralPath $t)) { return }
+    # only folders older than an hour: a second copy of the program may be in the middle of an update
     Get-ChildItem -LiteralPath $t -Directory -Filter 'update-*' -ErrorAction SilentlyContinue |
+        Where-Object { $_.LastWriteTime -lt (Get-Date).AddHours(-1) } |
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath (Join-Path $Script:Root 'update-failed.txt') -Force -ErrorAction SilentlyContinue
 }

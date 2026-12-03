@@ -56,11 +56,18 @@ function Get-SigningCert($Password) {
 function Add-TempTrust([string]$Cer) {
     $pub = New-Object Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList $Cer
     $added = @()
-    foreach ($name in 'Root', 'TrustedPublisher') {
-        $st = New-Object Security.Cryptography.X509Certificates.X509Store -ArgumentList $name, 'LocalMachine'
-        $st.Open('ReadWrite')
-        if (-not @($st.Certificates | Where-Object { $_.Thumbprint -eq $pub.Thumbprint }).Count) { $st.Add($pub); $added += $name }
-        $st.Close()
+    try {
+        foreach ($name in 'Root', 'TrustedPublisher') {
+            $st = New-Object Security.Cryptography.X509Certificates.X509Store -ArgumentList $name, 'LocalMachine'
+            try {
+                $st.Open('ReadWrite')
+                if (-not @($st.Certificates | Where-Object { $_.Thumbprint -eq $pub.Thumbprint }).Count) { $st.Add($pub); $added += $name }
+            } finally { $st.Close() }
+        }
+    } catch {
+        # a store failed half-way: take the trust back from the stores that were already changed, then report the error
+        try { Remove-TempTrust $Cer $added } catch { Add-Log "Temp trust rollback failed: $($_.Exception.Message)" }
+        throw
     }
     return $added
 }
@@ -68,7 +75,10 @@ function Remove-TempTrust([string]$Cer, [string[]]$Stores) {
     $pub = New-Object Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList $Cer
     foreach ($name in @($Stores)) {
         $st = New-Object Security.Cryptography.X509Certificates.X509Store -ArgumentList $name, 'LocalMachine'
-        $st.Open('ReadWrite'); $st.Remove($pub); $st.Close()
+        try {
+            $st.Open('ReadWrite')
+            foreach ($c in @($st.Certificates | Where-Object { $_.Thumbprint -eq $pub.Thumbprint })) { $st.Remove($c) }
+        } finally { $st.Close() }
     }
 }
 function Get-InfCatalogs([string]$Inf) {
@@ -504,7 +514,12 @@ function Invoke-SignPackage([string]$Source, [string]$Name, $Password, [bool]$Al
     if ($Engine -eq 'inf2cat') { Write-Info ('Engine: Inf2Cat, up to {0} run(s) at the same time - {1}' -f $Jobs, $scope) }
     else { Write-Info ('Engine: {0} - one catalog per driver folder with the hash of every file in it, {1}; Inf2Cat for a folder it cannot do' -f (Get-SignEngineName $Engine), $scope) }
     try { $res = Invoke-SignFolder $dest $cert $tools.Inf2Cat $All $OnlyThisPc $Isolate $Jobs $Engine $engTool }
-    finally { if ($added.Count) { Remove-TempTrust $cer $added } }
+    finally {
+        if ($added.Count) {
+            try { Remove-TempTrust $cer $added }
+            catch { Write-Warn "Could not remove the temporary certificate trust: $($_.Exception.Message)" }
+        }
+    }
     $rec = [ordered]@{
         Name = $Name; Source = $Source; Path = $dest; InstallDir = "C:\Drivers\$Name"; When = (Get-Date).ToString('yyyy-MM-dd HH:mm')
         Signed = [int]$res.Signed; Failed = [int]$res.Failed; Untouched = [int]$res.Untouched; Thumbprint = $cert.Thumbprint

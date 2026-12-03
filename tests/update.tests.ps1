@@ -54,6 +54,9 @@ Serve $good (Sha $good)
 $p = Save-UpdateFile $i
 Check 'good download is accepted and kept' ((Test-Path -LiteralPath $p) -and (Dirs) -eq 1)
 Remove-OldUpdateFiles
+Check 'a fresh update folder is left alone' ((Dirs) -eq 1)
+Get-ChildItem (Join-Path $tmp 'tools') -Directory -Filter 'update-*' | ForEach-Object { $_.LastWriteTime = (Get-Date).AddHours(-2) }
+Remove-OldUpdateFiles
 Check 'old update folders are cleaned up' ((Dirs) -eq 0)
 
 Serve $good (Sha 'something else')
