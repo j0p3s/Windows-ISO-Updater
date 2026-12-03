@@ -251,6 +251,8 @@ $Script:XPages = @'
               </StackPanel>
               <CheckBox x:Name="cfg_DefenderExclude" Style="{StaticResource Toggle}" Content="Let Windows Defender skip the work folder while a job runs (removed again afterwards)"/>
               <CheckBox x:Name="cfg_BootSkipPE" Style="{StaticResource Toggle}" Content="Leave boot.wim index 1 (Windows PE for WDS servers) as it is - USB / DVD setup uses index 2"/>
+              <CheckBox x:Name="cfg_CheckUpdates" Style="{StaticResource Toggle}" Content="Check for a new version when the program starts"/>
+              <Button x:Name="UpdateNowBtn" Style="{StaticResource Btn}" HorizontalAlignment="Left" Margin="0,6,0,0" Content="Check for updates now"/>
               <TextBlock Style="{StaticResource Sub}" Margin="0,4,0,0" Text="DISM applies each update with one process, so servicing one image cannot use more cores - updating boot.wim, WinRE and several editions side by side can. Defender scanning every file DISM writes is often the biggest slowdown. Storage / network drivers go into WinRE and boot.wim with one DISM call. The log ends with the time of every step."/>
             </StackPanel></Border>
             <Border Style="{StaticResource Card}"><StackPanel>

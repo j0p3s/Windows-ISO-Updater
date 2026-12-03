@@ -35,6 +35,7 @@ settings = edit(settings, "        LastDriverFolder = ''\n",
                 "        LastDriverFolder = ''\n        SignCleanup      = $true\n        InstallOemDrivers = $false\n        SignOnlyThisPc   = $false\n        WinVersion       = '10'\n        UiTheme          = 'Dark'\n        UiZoom           = 100\n        UiFont           = 'Segoe UI'\n        SignIsolate      = $true\n        SignJobs         = 0\n        SignEngine       = 'makecat'\n        UiLanguage       = 'auto'\n        ParallelBoot     = $true\n        ParallelEditions = 0\n        BootSkipPE       = $false\n        DefenderExclude  = $false\n        LanguageDownloads = @()\n")
 settings = edit(settings, "        Output   = Join-Path $w 'output'\n",
                 "        Output   = Join-Path $w 'output'\n        Signed   = Join-Path $w 'signed'\n        Scratch  = Join-Path $w 'temp\\scratch'\n")
+settings = edit(settings, "        SignCleanup      = $true\n", "        SignCleanup      = $true\n        CheckUpdates     = $true\n        SkippedVersion   = ''\n")
 # servicing commands use a scratch folder inside the work folder (covered by the Defender option)
 settings = edit(settings, "    $code = Invoke-Exe $Script:Dism ('/English /LogPath:' + (Q $Script:DismLog) + ' ' + $Arguments)",
                 """    $sd = ''
@@ -139,7 +140,7 @@ engine = '\n\n'.join([
     settings, detect_catalog, unpack, part('38_engine_windows.ps1'), part('37_engine_download.ps1'), part('28_engine_images.ps1'), part('27_engine_uup.ps1'), part('26_engine_language_download.ps1'),
     part('29_engine_isocheck.ps1'), known_iso_hashes(),
     drivers_a, drivers_b, '#endregion', unattend, part('35_engine_service.ps1'), part('36_engine_build.ps1'),
-    part('30_engine_tools.ps1'), part('31_engine_sign.ps1'), part('39_engine_catalogs.ps1'), part('33_engine_check.ps1'), part('34_engine_check2.ps1'), part('32_engine_jobs.ps1'),
+    part('41_engine_update.ps1'), part('30_engine_tools.ps1'), part('31_engine_sign.ps1'), part('39_engine_catalogs.ps1'), part('33_engine_check.ps1'), part('34_engine_check2.ps1'), part('32_engine_jobs.ps1'),
 ])
 
 # ---- interface languages: src/lang/<code>.json (English text -> translation, UTF-8) become Get-LangData,
@@ -175,7 +176,7 @@ def lang_data():
     return '\n'.join(out)
 
 pieces = [part('00_header.cmd'), engine]
-for extra in ('40_gui_xaml.ps1', '45_gui_dialogs.ps1', '48_gui_lang.ps1', '50_gui.ps1', '55_gui_main.ps1'):
+for extra in ('40_gui_xaml.ps1', '45_gui_dialogs.ps1', '48_gui_lang.ps1', '50_gui.ps1', '52_gui_update.ps1', '55_gui_main.ps1'):
     if os.path.exists(os.path.join(SRC, extra)):
         pieces.append(part(extra))
     if extra == '48_gui_lang.ps1':

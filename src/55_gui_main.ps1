@@ -166,7 +166,7 @@ try {
     })
     $Script:Busy = $false
     $Script:IsoAccepted = @{}
-    $Script:CfgToggles = @('KeepOnlySelected', 'NetFx3', 'NetFx481', 'ResetBase', 'BootDrivers', 'ForceUnsigned', 'NoPrompt', 'Boot2023', 'SplitFat32', 'SignCleanup', 'InstallOemDrivers', 'SignOnlyThisPc', 'SignIsolate', 'ParallelBoot', 'DefenderExclude', 'BootSkipPE')
+    $Script:CfgToggles = @('KeepOnlySelected', 'NetFx3', 'NetFx481', 'ResetBase', 'BootDrivers', 'ForceUnsigned', 'NoPrompt', 'Boot2023', 'SplitFat32', 'SignCleanup', 'InstallOemDrivers', 'SignOnlyThisPc', 'SignIsolate', 'ParallelBoot', 'DefenderExclude', 'BootSkipPE', 'CheckUpdates')
     $Script:Cfg = Import-Settings
     Initialize-Paths
     $Script:S = Import-State
@@ -201,6 +201,8 @@ try {
     $U.CloseBtn.Add_Click({ $Script:W.Close() })
     # top right: theme switch, and the display / accessibility panel (theme, text size, font)
     $U.CoffeeBtn.Add_Click({ Start-Process $Script:CoffeeUrl })
+    $U.UpdateBtn.Add_Click({ Invoke-UpdatePrompt })
+    $U.UpdateNowBtn.Add_Click({ Start-UpdateCheck $true })
     $U.ThemeBtn.Add_Click({
         $Script:Cfg.UiTheme = if ($Script:ThemeNow -eq 'Light') { 'Dark' } else { 'Light' }
         Save-Settings; Set-Theme; Update-Ui
@@ -519,6 +521,9 @@ try {
     })
     $Script:Timer.Start()
 
+    if (Test-Path -LiteralPath (Join-Path $Script:Root 'update-failed.txt')) { Show-Msg (T 'The last update could not be installed. The previous version was started again.') 'Warning' }
+    try { Remove-OldUpdateFiles } catch { }
+    if ($Script:Cfg.CheckUpdates) { Start-UpdateCheck $false }
     try { Update-Ui } catch { Write-Err "Could not refresh every page: $($_.Exception.Message)" }
     Write-Title "$Script:AppTitle v$Script:AppVersion"
     Write-Info "Work folder: $($Script:P.Work)"

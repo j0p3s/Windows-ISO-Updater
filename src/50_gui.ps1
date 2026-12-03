@@ -306,6 +306,7 @@ function Set-Busy([bool]$On) {
 }
 function Invoke-Tick {
     Flush-Log
+    try { Step-UpdateCheck } catch { }
     $q = $Script:Sync.Question
     if ($q) {
         $Script:Sync.Question = $null

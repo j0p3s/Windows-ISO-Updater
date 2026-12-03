@@ -14,7 +14,7 @@ import html, json, os, re, sys
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LANG = os.path.join(SRC, 'lang')
 XAML_FILES = ['40_gui_xaml.ps1', '45_gui_dialogs.ps1']
-CODE_FILES = ['48_gui_lang.ps1', '50_gui.ps1', '55_gui_main.ps1']
+CODE_FILES = ['48_gui_lang.ps1', '50_gui.ps1', '52_gui_update.ps1', '55_gui_main.ps1']
 LANGUAGES = ['pt', 'es', 'fr', 'de', 'it']
 
 # the same in every language - not looked up

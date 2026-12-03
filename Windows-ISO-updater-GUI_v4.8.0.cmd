@@ -1,6 +1,6 @@
 @echo off
 :: ===========================================================================
-::  Windows-ISO-updater-GUI_v4.7.5.cmd  -  one file, graphical interface
+::  Windows-ISO-updater-GUI_v4.8.0.cmd  -  one file, graphical interface
 ::  Windows ISO Updater: the file name carries the version (vX.X.X).
 ::  - unpacks a Windows 10 or Windows 11 ISO and detects its build
 ::  - downloads its updates from the Microsoft Update Catalog
@@ -29,7 +29,7 @@ exit /b
 
 :admin_ok
 set "W10U_SELF=%~f0"
-echo Starting Windows ISO Updater v4.7.5 ...  (this window hides when the program opens)
+echo Starting Windows ISO Updater v4.8.0 ...  (this window hides when the program opens)
 "%PSEXE%" -NoProfile -STA -ExecutionPolicy Bypass -Command "$t=[IO.File]::ReadAllText($env:W10U_SELF);$i=$t.IndexOf('#'+'PS-BEGIN');Invoke-Expression $t.Substring($i)"
 if errorlevel 1 pause
 exit /b
@@ -45,7 +45,7 @@ $ProgressPreference    = 'SilentlyContinue'
 
 $Script:AppName      = 'Windows-ISO-Updater'
 $Script:AppTitle     = 'Windows ISO Updater'
-$Script:AppVersion   = '4.7.5'
+$Script:AppVersion   = '4.8.0'
 $Script:Root         = Split-Path -Parent $env:W10U_SELF
 $ToolsDir            = Join-Path $Script:Root 'tools'
 $IsoPath             = $null
@@ -140,6 +140,8 @@ function Get-DefaultSettings {
         Win10Cutoff      = '2025-10'
         LastDriverFolder = ''
         SignCleanup      = $true
+        CheckUpdates     = $true
+        SkippedVersion   = ''
         InstallOemDrivers = $false
         SignOnlyThisPc   = $false
         WinVersion       = '10'
@@ -2843,6 +2845,107 @@ function Invoke-Build([switch]$Auto, [string]$OutIso) {
     $S.Iso = $iso
     Save-State
     if (-not $Auto -and (Read-YesNo 'Open the output folder?' $true)) { Start-Process explorer.exe "/select,`"$iso`"" }
+}
+#endregion
+
+#region ---------------------------------------------------------------- update check and self-update
+# The newest stable GitHub release is looked up over HTTPS. An update is only installed after the user agrees,
+# and only when the downloaded file matches the SHA-256 published with the release (<file>.cmd.sha256) and
+# looks like this program (right header, right version). The running file is replaced by a small helper
+# after the program has closed, so nothing is changed while the batch file is still being read.
+$Script:UpdateRepo   = 'j0p3s/Windows-ISO-Updater'
+$Script:UpdateApiUrl = "https://api.github.com/repos/$($Script:UpdateRepo)/releases/latest"
+
+# Release JSON (text) -> @{ Version; Tag; Name; Url; ShaUrl; Notes; Page }, or $null when it is not a usable stable release.
+function ConvertTo-UpdateInfo([string]$Json) {
+    try { $r = $Json | ConvertFrom-Json } catch { return $null }
+    if (-not $r -or $r.draft -or $r.prerelease) { return $null }
+    $tag = [string]$r.tag_name
+    if ($tag -notmatch '^v(\d+\.\d+\.\d+)$') { return $null }
+    $ver = $Matches[1]
+    $name = "Windows-ISO-updater-GUI_v$ver.cmd"
+    $have = @($r.assets | ForEach-Object { [string]$_.name })
+    if (($have -notcontains $name) -or ($have -notcontains "$name.sha256")) { return $null }
+    # the download address is built here from the tag; the address in the JSON is never used
+    $base = "https://github.com/$($Script:UpdateRepo)/releases/download/$tag/"
+    $notes = ([string]$r.body).Trim()
+    if ($notes.Length -gt 900) { $notes = $notes.Substring(0, 900).TrimEnd() + '...' }
+    return @{ Version = $ver; Tag = $tag; Name = $name; Url = $base + $name; ShaUrl = $base + $name + '.sha256'; Notes = $notes; Page = "https://github.com/$($Script:UpdateRepo)/releases/tag/$tag" }
+}
+
+function Test-UpdateNewer([string]$Latest, [string]$Current) {
+    try { return ([version]$Latest -gt [version]$Current) } catch { return $false }
+}
+
+# First 64-hex word of a "<hash>  <file name>" line (sha256sum format), or $null.
+function Get-ExpectedSha256([string]$Text) {
+    if ($Text -match '(?m)^\s*([0-9a-fA-F]{64})(\s|$)') { return $Matches[1].ToLowerInvariant() }
+    return $null
+}
+
+# Downloads the new file into its own folder under tools\ and verifies it. Returns the path; throws when anything is wrong.
+function Save-UpdateFile($Info) {
+    $dir = Join-Path (Join-Path $Script:Root 'tools') ('update-' + [IO.Path]::GetRandomFileName())
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $file = Join-Path $dir $Info.Name
+    try {
+        $shaText = [string](Invoke-WebRequest -Uri $Info.ShaUrl -UseBasicParsing -TimeoutSec 60).Content
+        $expected = Get-ExpectedSha256 $shaText
+        if (-not $expected) { throw 'The checksum file of the release is not valid.' }
+        Invoke-WebRequest -Uri $Info.Url -OutFile $file -UseBasicParsing -TimeoutSec 300
+        $got = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($got -ne $expected) { throw 'The download does not match its SHA-256 checksum.' }
+        $head = [IO.File]::ReadAllText($file)
+        if (($head -notmatch '(?m)^@echo off') -or ($head -notmatch '#PS-BEGIN') -or ($head -notmatch "\`$Script:AppVersion\s*=\s*'$([regex]::Escape($Info.Version))'")) {
+            throw 'The downloaded file is not the expected version of this program.'
+        }
+    } catch {
+        Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+        throw
+    }
+    return $file
+}
+
+# Starts the helper that waits for this program to close, swaps the file and starts the new version.
+function Start-UpdateHelper([string]$NewFile, [string]$OldFile) {
+    $dir = Split-Path -Parent $NewFile
+    $dest = Join-Path (Split-Path -Parent $OldFile) (Split-Path -Leaf $NewFile)
+    $oldIsVersioned = ((Split-Path -Leaf $OldFile) -match '^Windows-ISO-updater-GUI_v\d+\.\d+\.\d+\.cmd$')
+    $helper = Join-Path $dir 'apply-update.ps1'
+    $script = @'
+param([string]$WaitFor, [string]$New, [string]$Old, [string]$Dest, [int]$RemoveOld)
+$ErrorActionPreference = 'Stop'
+foreach ($p in ($WaitFor -split ',' | ForEach-Object { [int]$_ })) { if ($p -gt 0) { try { Wait-Process -Id $p -Timeout 120 -ErrorAction SilentlyContinue } catch { } } }
+$ok = $false
+for ($i = 0; $i -lt 25 -and -not $ok; $i++) {
+    try {
+        $tmp = $Dest + '.new'
+        Copy-Item -LiteralPath $New -Destination $tmp -Force
+        Move-Item -LiteralPath $tmp -Destination $Dest -Force
+        $ok = $true
+    } catch { Start-Sleep -Milliseconds 400 }
+}
+if ($ok -and ($RemoveOld -eq 1) -and ($Old -ne $Dest)) { try { Remove-Item -LiteralPath $Old -Force } catch { } }
+$start = if ($ok) { $Dest } else { $Old }
+if (-not $ok) { try { Set-Content -LiteralPath (Join-Path (Split-Path -Parent $Old) 'update-failed.txt') -Value ('The update could not be installed: ' + (Get-Date)) } catch { } }
+Start-Process -FilePath $start -WorkingDirectory (Split-Path -Parent $start)
+'@
+    Set-Content -LiteralPath $helper -Value $script -Encoding UTF8
+    $parent = 0
+    try { $parent = [int](Get-CimInstance Win32_Process -Filter "ProcessId=$PID" -ErrorAction Stop).ParentProcessId } catch { }
+    $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"' + $helper + '"'),
+        '-WaitFor', "$PID,$parent", '-New', ('"' + $NewFile + '"'), '-Old', ('"' + $OldFile + '"'), '-Dest', ('"' + $dest + '"'), '-RemoveOld', $(if ($oldIsVersioned) { '1' } else { '0' }))
+    Start-Process -FilePath $ps -ArgumentList $argList -WindowStyle Hidden
+}
+
+# Leftovers of earlier updates (the helper cannot delete its own folder).
+function Remove-OldUpdateFiles {
+    $t = Join-Path $Script:Root 'tools'
+    if (-not (Test-Path -LiteralPath $t)) { return }
+    Get-ChildItem -LiteralPath $t -Directory -Filter 'update-*' -ErrorAction SilentlyContinue |
+        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $Script:Root 'update-failed.txt') -Force -ErrorAction SilentlyContinue
 }
 #endregion
 
@@ -6040,11 +6143,12 @@ __RES__
           <TextBlock Text="W10" Foreground="White" FontWeight="Bold" FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center"/>
         </Border>
         <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
-          <TextBlock FontSize="15" FontWeight="SemiBold"><Run Text="Windows ISO Updater"/><Run x:Name="VerRun" Text="  v4.7.5" Foreground="#5B6478" FontWeight="Normal" FontSize="12"/></TextBlock>
+          <TextBlock FontSize="15" FontWeight="SemiBold"><Run Text="Windows ISO Updater"/><Run x:Name="VerRun" Text="  v4.8.0" Foreground="#5B6478" FontWeight="Normal" FontSize="12"/></TextBlock>
           <TextBlock Text="updates + drivers + signed NVIDIA mods + autounattend + $OEM$  ->  bootable ISO" Foreground="#8A94A8" FontSize="11"/>
         </StackPanel>
       </StackPanel>
       <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,8,10,0">
+        <Button x:Name="UpdateBtn" Style="{StaticResource Btn}" Visibility="Collapsed" Background="#3DDC97" Foreground="#1A1A1A" FontWeight="SemiBold" FontSize="12" Padding="12,0" Height="28" Margin="0,2,8,0" Content="Update available" ToolTip="A new version is available - click to update" AutomationProperties.Name="A new version is available - click to update"/>
         <Button x:Name="CoffeeBtn" Style="{StaticResource Btn}" Background="#FFDD00" Foreground="#1A1A1A" FontWeight="SemiBold" FontSize="12" Padding="12,0" Height="28" Margin="0,2,12,0" Content="Buy me a coffee" ToolTip="Buy me a coffee - support this project" AutomationProperties.Name="Buy me a coffee - support this project"/>
         <Button x:Name="ThemeBtn" Style="{StaticResource Chrome}" FontSize="14" Content="&#xE706;" ToolTip="Light theme" AutomationProperties.Name="Switch to the light theme"/>
         <Button x:Name="A11yBtn" Style="{StaticResource Chrome}" FontSize="14" Content="&#xE776;" ToolTip="Display and accessibility: theme, text size, font" AutomationProperties.Name="Display and accessibility settings"/>
@@ -6466,6 +6570,8 @@ $Script:XPages = @'
               </StackPanel>
               <CheckBox x:Name="cfg_DefenderExclude" Style="{StaticResource Toggle}" Content="Let Windows Defender skip the work folder while a job runs (removed again afterwards)"/>
               <CheckBox x:Name="cfg_BootSkipPE" Style="{StaticResource Toggle}" Content="Leave boot.wim index 1 (Windows PE for WDS servers) as it is - USB / DVD setup uses index 2"/>
+              <CheckBox x:Name="cfg_CheckUpdates" Style="{StaticResource Toggle}" Content="Check for a new version when the program starts"/>
+              <Button x:Name="UpdateNowBtn" Style="{StaticResource Btn}" HorizontalAlignment="Left" Margin="0,6,0,0" Content="Check for updates now"/>
               <TextBlock Style="{StaticResource Sub}" Margin="0,4,0,0" Text="DISM applies each update with one process, so servicing one image cannot use more cores - updating boot.wim, WinRE and several editions side by side can. Defender scanning every file DISM writes is often the biggest slowdown. Storage / network drivers go into WinRE and boot.wim with one DISM call. The log ends with the time of every step."/>
             </StackPanel></Border>
             <Border Style="{StaticResource Card}"><StackPanel>
@@ -6764,6 +6870,8 @@ function Get-LangData([string]$Code) {
     switch ($Code) {
         'pt' { return @'
 updates + drivers + signed NVIDIA mods + autounattend + $OEM$  ->  bootable ISO	atualiza&#xE7;&#xF5;es + controladores + mods NVIDIA assinados + autounattend + $OEM$  ->  ISO de arranque
+Update available	Atualiza&#xE7;&#xE3;o dispon&#xED;vel
+A new version is available - click to update	Est&#xE1; dispon&#xED;vel uma nova vers&#xE3;o - clique para atualizar
 Buy me a coffee	Paga-me um caf&#xE9;
 Buy me a coffee - support this project	Paga-me um caf&#xE9; - apoia este projeto
 Light theme	Tema claro
@@ -6912,6 +7020,8 @@ Editions updated at the same time	Edi&#xE7;&#xF5;es atualizadas em simult&#xE2;n
 1-4, empty = automatic (2 on 4+ processor cores, 3 on 8+). Each one needs about 25 GB free on the work drive; fewer run at once when there is less. 1 = one after the other.	1-4, vazio = autom&#xE1;tico (2 com 4+ n&#xFA;cleos, 3 com 8+). Cada uma precisa de cerca de 25 GB livres na unidade de trabalho; com menos espa&#xE7;o correm menos de cada vez. 1 = uma depois da outra.
 Let Windows Defender skip the work folder while a job runs (removed again afterwards)	Deixar o Windows Defender ignorar a pasta de trabalho durante uma tarefa (removido depois)
 Leave boot.wim index 1 (Windows PE for WDS servers) as it is - USB / DVD setup uses index 2	Deixar o &#xED;ndice 1 do boot.wim (Windows PE para servidores WDS) como est&#xE1; - a instala&#xE7;&#xE3;o por USB / DVD usa o &#xED;ndice 2
+Check for a new version when the program starts	Procurar uma nova vers&#xE3;o ao iniciar o programa
+Check for updates now	Procurar atualiza&#xE7;&#xF5;es agora
 DISM applies each update with one process, so servicing one image cannot use more cores - updating boot.wim, WinRE and several editions side by side can. Defender scanning every file DISM writes is often the biggest slowdown. Storage / network drivers go into WinRE and boot.wim with one DISM call. The log ends with the time of every step.	O DISM aplica cada atualiza&#xE7;&#xE3;o com um s&#xF3; processo, por isso a manuten&#xE7;&#xE3;o de uma imagem n&#xE3;o aproveita mais n&#xFA;cleos - atualizar o boot.wim, o WinRE e v&#xE1;rias edi&#xE7;&#xF5;es lado a lado sim. A an&#xE1;lise do Defender a cada ficheiro que o DISM escreve &#xE9; muitas vezes o maior atraso. Os controladores de armazenamento / rede v&#xE3;o para o WinRE e o boot.wim numa s&#xF3; chamada ao DISM. O registo termina com o tempo de cada passo.
 Output ISO	ISO de sa&#xED;da
 Save as...	Guardar como...
@@ -7087,6 +7197,12 @@ File	Ficheiro
 Code	C&#xF3;digo
 Arch	Arquitetura
 Older	Antiga
+Could not check for updates (no connection to GitHub).	N&#xE3;o foi poss&#xED;vel procurar atualiza&#xE7;&#xF5;es (sem liga&#xE7;&#xE3;o ao GitHub).
+You are up to date (v{0}).	Est&#xE1; atualizado (v{0}).
+Finish or stop the running job before updating.	Termine ou pare a tarefa em curso antes de atualizar.
+A new version is available: v{0} (you have v{1}).	Est&#xE1; dispon&#xED;vel uma nova vers&#xE3;o: v{0} (tem a v{1}).
+Download it, check its SHA-256 and install it now? The program restarts.	Transferir, verificar o SHA-256 e instalar agora? O programa reinicia.
+The update failed: {0}	A atualiza&#xE7;&#xE3;o falhou: {0}
 Unpack an ISO first (page 1).	Extraia primeiro uma ISO (p&#xE1;gina 1).
 Select a Windows build first.	Selecione primeiro uma compila&#xE7;&#xE3;o do Windows.
 Select a build and load its languages first.	Selecione uma compila&#xE7;&#xE3;o e carregue primeiro os seus idiomas.
@@ -7157,10 +7273,13 @@ Answer file	Ficheiro de respostas
 No answer file fixes to undo.	N&#xE3;o h&#xE1; corre&#xE7;&#xF5;es do ficheiro de respostas para anular.
 Put the answer file back the way it was before the fixes?	Repor o ficheiro de respostas como estava antes das corre&#xE7;&#xF5;es?
 '{0}' is still running. Closing now can leave a mounted image behind (run Clean up next time). Close anyway?	'{0}' ainda est&#xE1; a decorrer. Fechar agora pode deixar uma imagem montada (execute a Limpeza da pr&#xF3;xima vez). Fechar mesmo assim?
+The last update could not be installed. The previous version was started again.	N&#xE3;o foi poss&#xED;vel instalar a &#xFA;ltima atualiza&#xE7;&#xE3;o. A vers&#xE3;o anterior foi iniciada novamente.
 Id	ID
 '@ }
         'es' { return @'
 updates + drivers + signed NVIDIA mods + autounattend + $OEM$  ->  bootable ISO	actualizaciones + controladores + mods NVIDIA firmados + autounattend + $OEM$  ->  ISO de arranque
+Update available	Actualizaci&#xF3;n disponible
+A new version is available - click to update	Hay una nueva versi&#xF3;n disponible: haga clic para actualizar
 Buy me a coffee	Inv&#xED;tame a un caf&#xE9;
 Buy me a coffee - support this project	Inv&#xED;tame a un caf&#xE9; - apoya este proyecto
 Light theme	Tema claro
@@ -7309,6 +7428,8 @@ Editions updated at the same time	Ediciones actualizadas a la vez
 1-4, empty = automatic (2 on 4+ processor cores, 3 on 8+). Each one needs about 25 GB free on the work drive; fewer run at once when there is less. 1 = one after the other.	1-4, vac&#xED;o = autom&#xE1;tico (2 con 4+ n&#xFA;cleos, 3 con 8+). Cada una necesita unos 25 GB libres en la unidad de trabajo; con menos espacio se ejecutan menos a la vez. 1 = una tras otra.
 Let Windows Defender skip the work folder while a job runs (removed again afterwards)	Dejar que Windows Defender omita la carpeta de trabajo mientras se ejecuta una tarea (se quita despu&#xE9;s)
 Leave boot.wim index 1 (Windows PE for WDS servers) as it is - USB / DVD setup uses index 2	Dejar el &#xED;ndice 1 de boot.wim (Windows PE para servidores WDS) como est&#xE1;; la instalaci&#xF3;n desde USB / DVD usa el &#xED;ndice 2
+Check for a new version when the program starts	Buscar una nueva versi&#xF3;n al iniciar el programa
+Check for updates now	Buscar actualizaciones ahora
 DISM applies each update with one process, so servicing one image cannot use more cores - updating boot.wim, WinRE and several editions side by side can. Defender scanning every file DISM writes is often the biggest slowdown. Storage / network drivers go into WinRE and boot.wim with one DISM call. The log ends with the time of every step.	DISM aplica cada actualizaci&#xF3;n con un solo proceso, as&#xED; que el mantenimiento de una imagen no aprovecha m&#xE1;s n&#xFA;cleos; actualizar boot.wim, WinRE y varias ediciones en paralelo s&#xED;. El an&#xE1;lisis de Defender de cada archivo que escribe DISM suele ser la mayor causa de lentitud. Los controladores de almacenamiento / red van a WinRE y boot.wim en una sola llamada a DISM. El registro termina con el tiempo de cada paso.
 Output ISO	ISO de salida
 Save as...	Guardar como...
@@ -7484,6 +7605,12 @@ File	Archivo
 Code	C&#xF3;digo
 Arch	Arquitectura
 Older	Antigua
+Could not check for updates (no connection to GitHub).	No se pudo buscar actualizaciones (sin conexi&#xF3;n con GitHub).
+You are up to date (v{0}).	Est&#xE1; al d&#xED;a (v{0}).
+Finish or stop the running job before updating.	Termine o detenga el trabajo en curso antes de actualizar.
+A new version is available: v{0} (you have v{1}).	Hay una nueva versi&#xF3;n disponible: v{0} (tiene la v{1}).
+Download it, check its SHA-256 and install it now? The program restarts.	&#xBF;Descargarla, comprobar su SHA-256 e instalarla ahora? El programa se reinicia.
+The update failed: {0}	La actualizaci&#xF3;n fall&#xF3;: {0}
 Unpack an ISO first (page 1).	Extraiga primero una ISO (p&#xE1;gina 1).
 Select a Windows build first.	Seleccione primero una compilaci&#xF3;n de Windows.
 Select a build and load its languages first.	Seleccione una compilaci&#xF3;n y cargue primero sus idiomas.
@@ -7554,10 +7681,13 @@ Answer file	Archivo de respuesta
 No answer file fixes to undo.	No hay correcciones del archivo de respuesta que deshacer.
 Put the answer file back the way it was before the fixes?	&#xBF;Devolver el archivo de respuesta a como estaba antes de las correcciones?
 '{0}' is still running. Closing now can leave a mounted image behind (run Clean up next time). Close anyway?	'{0}' todav&#xED;a se est&#xE1; ejecutando. Cerrar ahora puede dejar una imagen montada (ejecute la Limpieza la pr&#xF3;xima vez). &#xBF;Cerrar de todos modos?
+The last update could not be installed. The previous version was started again.	No se pudo instalar la &#xFA;ltima actualizaci&#xF3;n. Se volvi&#xF3; a iniciar la versi&#xF3;n anterior.
 Id	ID
 '@ }
         'fr' { return @'
 updates + drivers + signed NVIDIA mods + autounattend + $OEM$  ->  bootable ISO	mises &#xE0; jour + pilotes + mods NVIDIA sign&#xE9;s + autounattend + $OEM$  ->  ISO amor&#xE7;able
+Update available	Mise &#xE0; jour disponible
+A new version is available - click to update	Une nouvelle version est disponible - cliquez pour mettre &#xE0; jour
 Buy me a coffee	Offrez-moi un caf&#xE9;
 Buy me a coffee - support this project	Offrez-moi un caf&#xE9; - soutenez ce projet
 Light theme	Th&#xE8;me clair
@@ -7706,6 +7836,8 @@ Editions updated at the same time	&#xC9;ditions mises &#xE0; jour simultan&#xE9;
 1-4, empty = automatic (2 on 4+ processor cores, 3 on 8+). Each one needs about 25 GB free on the work drive; fewer run at once when there is less. 1 = one after the other.	1-4, vide = automatique (2 avec 4+ c&#x153;urs, 3 avec 8+). Chacune a besoin d'environ 25 Go libres sur le lecteur de travail ; avec moins d'espace, moins tournent &#xE0; la fois. 1 = l'une apr&#xE8;s l'autre.
 Let Windows Defender skip the work folder while a job runs (removed again afterwards)	Laisser Windows Defender ignorer le dossier de travail pendant une t&#xE2;che (retir&#xE9; ensuite)
 Leave boot.wim index 1 (Windows PE for WDS servers) as it is - USB / DVD setup uses index 2	Laisser l'index 1 de boot.wim (Windows PE pour serveurs WDS) tel quel - l'installation par USB / DVD utilise l'index 2
+Check for a new version when the program starts	Rechercher une nouvelle version au d&#xE9;marrage du programme
+Check for updates now	Rechercher les mises &#xE0; jour maintenant
 DISM applies each update with one process, so servicing one image cannot use more cores - updating boot.wim, WinRE and several editions side by side can. Defender scanning every file DISM writes is often the biggest slowdown. Storage / network drivers go into WinRE and boot.wim with one DISM call. The log ends with the time of every step.	DISM applique chaque mise &#xE0; jour avec un seul processus, donc la maintenance d'une image ne peut pas utiliser plus de c&#x153;urs - mettre &#xE0; jour boot.wim, WinRE et plusieurs &#xE9;ditions en parall&#xE8;le, si. L'analyse par Defender de chaque fichier &#xE9;crit par DISM est souvent le plus gros ralentissement. Les pilotes de stockage / r&#xE9;seau vont dans WinRE et boot.wim en un seul appel DISM. Le journal se termine par la dur&#xE9;e de chaque &#xE9;tape.
 Output ISO	ISO de sortie
 Save as...	Enregistrer sous...
@@ -7881,6 +8013,12 @@ File	Fichier
 Code	Code
 Arch	Architecture
 Older	Ancienne
+Could not check for updates (no connection to GitHub).	Impossible de rechercher les mises &#xE0; jour (pas de connexion &#xE0; GitHub).
+You are up to date (v{0}).	Vous &#xEA;tes &#xE0; jour (v{0}).
+Finish or stop the running job before updating.	Terminez ou arr&#xEA;tez la t&#xE2;che en cours avant de mettre &#xE0; jour.
+A new version is available: v{0} (you have v{1}).	Une nouvelle version est disponible : v{0} (vous avez la v{1}).
+Download it, check its SHA-256 and install it now? The program restarts.	La t&#xE9;l&#xE9;charger, v&#xE9;rifier son SHA-256 et l'installer maintenant ? Le programme red&#xE9;marre.
+The update failed: {0}	La mise &#xE0; jour a &#xE9;chou&#xE9; : {0}
 Unpack an ISO first (page 1).	Extrayez d'abord une ISO (page 1).
 Select a Windows build first.	S&#xE9;lectionnez d&#x2019;abord une build Windows.
 Select a build and load its languages first.	S&#xE9;lectionnez une build et chargez d&#x2019;abord ses langues.
@@ -7951,10 +8089,13 @@ Answer file	Fichier de r&#xE9;ponses
 No answer file fixes to undo.	Aucune correction du fichier de r&#xE9;ponses &#xE0; annuler.
 Put the answer file back the way it was before the fixes?	Remettre le fichier de r&#xE9;ponses tel qu'il &#xE9;tait avant les corrections ?
 '{0}' is still running. Closing now can leave a mounted image behind (run Clean up next time). Close anyway?	'{0}' est encore en cours. Fermer maintenant peut laisser une image mont&#xE9;e (lancez le Nettoyage la prochaine fois). Fermer quand m&#xEA;me ?
+The last update could not be installed. The previous version was started again.	La derni&#xE8;re mise &#xE0; jour n'a pas pu &#xEA;tre install&#xE9;e. La version pr&#xE9;c&#xE9;dente a &#xE9;t&#xE9; relanc&#xE9;e.
 Id	ID
 '@ }
         'de' { return @'
 updates + drivers + signed NVIDIA mods + autounattend + $OEM$  ->  bootable ISO	Updates + Treiber + signierte NVIDIA-Mods + autounattend + $OEM$  ->  bootf&#xE4;hige ISO
+Update available	Update verf&#xFC;gbar
+A new version is available - click to update	Eine neue Version ist verf&#xFC;gbar - zum Aktualisieren klicken
 Buy me a coffee	Spendier mir einen Kaffee
 Buy me a coffee - support this project	Spendier mir einen Kaffee - unterst&#xFC;tze dieses Projekt
 Light theme	Helles Design
@@ -8103,6 +8244,8 @@ Editions updated at the same time	Gleichzeitig aktualisierte Editionen
 1-4, empty = automatic (2 on 4+ processor cores, 3 on 8+). Each one needs about 25 GB free on the work drive; fewer run at once when there is less. 1 = one after the other.	1-4, leer = automatisch (2 bei 4+ Kernen, 3 bei 8+). Jede braucht etwa 25 GB frei auf dem Arbeitslaufwerk; mit weniger Platz laufen weniger gleichzeitig. 1 = eine nach der anderen.
 Let Windows Defender skip the work folder while a job runs (removed again afterwards)	Windows Defender den Arbeitsordner w&#xE4;hrend eines Auftrags &#xFC;berspringen lassen (danach wieder entfernt)
 Leave boot.wim index 1 (Windows PE for WDS servers) as it is - USB / DVD setup uses index 2	boot.wim-Index 1 (Windows PE f&#xFC;r WDS-Server) unver&#xE4;ndert lassen - Setup von USB / DVD nutzt Index 2
+Check for a new version when the program starts	Beim Start des Programms nach einer neuen Version suchen
+Check for updates now	Jetzt nach Updates suchen
 DISM applies each update with one process, so servicing one image cannot use more cores - updating boot.wim, WinRE and several editions side by side can. Defender scanning every file DISM writes is often the biggest slowdown. Storage / network drivers go into WinRE and boot.wim with one DISM call. The log ends with the time of every step.	DISM wendet jedes Update mit einem einzigen Prozess an, die Wartung eines Abbilds kann also nicht mehr Kerne nutzen - boot.wim, WinRE und mehrere Editionen nebeneinander zu aktualisieren schon. Der Defender-Scan jeder Datei, die DISM schreibt, ist oft die gr&#xF6;&#xDF;te Bremse. Speicher-/Netzwerktreiber kommen mit einem DISM-Aufruf in WinRE und boot.wim. Das Protokoll endet mit der Dauer jedes Schritts.
 Output ISO	Ausgabe-ISO
 Save as...	Speichern unter...
@@ -8278,6 +8421,12 @@ File	Datei
 Code	Code
 Arch	Architektur
 Older	&#xC4;lter
+Could not check for updates (no connection to GitHub).	Die Suche nach Updates war nicht m&#xF6;glich (keine Verbindung zu GitHub).
+You are up to date (v{0}).	Sie sind auf dem neuesten Stand (v{0}).
+Finish or stop the running job before updating.	Beenden oder stoppen Sie die laufende Aufgabe vor dem Update.
+A new version is available: v{0} (you have v{1}).	Eine neue Version ist verf&#xFC;gbar: v{0} (Sie haben v{1}).
+Download it, check its SHA-256 and install it now? The program restarts.	Herunterladen, SHA-256 pr&#xFC;fen und jetzt installieren? Das Programm wird neu gestartet.
+The update failed: {0}	Das Update ist fehlgeschlagen: {0}
 Unpack an ISO first (page 1).	Entpacken Sie zuerst eine ISO (Seite 1).
 Select a Windows build first.	W&#xE4;hlen Sie zuerst einen Windows-Build.
 Select a build and load its languages first.	W&#xE4;hlen Sie einen Build und laden Sie zuerst dessen Sprachen.
@@ -8348,10 +8497,13 @@ Answer file	Antwortdatei
 No answer file fixes to undo.	Keine Korrekturen der Antwortdatei zum R&#xFC;ckg&#xE4;ngigmachen.
 Put the answer file back the way it was before the fixes?	Die Antwortdatei wieder so herstellen, wie sie vor den Korrekturen war?
 '{0}' is still running. Closing now can leave a mounted image behind (run Clean up next time). Close anyway?	'{0}' l&#xE4;uft noch. Wenn Sie jetzt schlie&#xDF;en, kann ein eingebundenes Abbild zur&#xFC;ckbleiben (beim n&#xE4;chsten Mal Bereinigen ausf&#xFC;hren). Trotzdem schlie&#xDF;en?
+The last update could not be installed. The previous version was started again.	Das letzte Update konnte nicht installiert werden. Die vorherige Version wurde erneut gestartet.
 Id	ID
 '@ }
         'it' { return @'
 updates + drivers + signed NVIDIA mods + autounattend + $OEM$  ->  bootable ISO	aggiornamenti + driver + mod NVIDIA firmati + autounattend + $OEM$  ->  ISO avviabile
+Update available	Aggiornamento disponibile
+A new version is available - click to update	&#xC8; disponibile una nuova versione - fare clic per aggiornare
 Buy me a coffee	Offrimi un caff&#xE8;
 Buy me a coffee - support this project	Offrimi un caff&#xE8; - sostieni questo progetto
 Light theme	Tema chiaro
@@ -8500,6 +8652,8 @@ Editions updated at the same time	Edizioni aggiornate contemporaneamente
 1-4, empty = automatic (2 on 4+ processor cores, 3 on 8+). Each one needs about 25 GB free on the work drive; fewer run at once when there is less. 1 = one after the other.	1-4, vuoto = automatico (2 con 4+ core, 3 con 8+). Ognuna richiede circa 25 GB liberi sull'unit&#xE0; di lavoro; con meno spazio ne girano meno insieme. 1 = una dopo l'altra.
 Let Windows Defender skip the work folder while a job runs (removed again afterwards)	Lascia che Windows Defender salti la cartella di lavoro mentre un'operazione &#xE8; in corso (rimosso dopo)
 Leave boot.wim index 1 (Windows PE for WDS servers) as it is - USB / DVD setup uses index 2	Lascia l'indice 1 di boot.wim (Windows PE per server WDS) com'&#xE8; - l'installazione da USB / DVD usa l'indice 2
+Check for a new version when the program starts	Cerca una nuova versione all'avvio del programma
+Check for updates now	Cerca aggiornamenti ora
 DISM applies each update with one process, so servicing one image cannot use more cores - updating boot.wim, WinRE and several editions side by side can. Defender scanning every file DISM writes is often the biggest slowdown. Storage / network drivers go into WinRE and boot.wim with one DISM call. The log ends with the time of every step.	DISM applica ogni aggiornamento con un solo processo, quindi la manutenzione di un'immagine non pu&#xF2; usare pi&#xF9; core - aggiornare boot.wim, WinRE e pi&#xF9; edizioni affiancate s&#xEC;. La scansione di Defender di ogni file scritto da DISM &#xE8; spesso il rallentamento maggiore. I driver di archiviazione / rete vanno in WinRE e boot.wim con una sola chiamata DISM. Il registro termina con la durata di ogni passaggio.
 Output ISO	ISO di output
 Save as...	Salva con nome...
@@ -8675,6 +8829,12 @@ File	File
 Code	Codice
 Arch	Architettura
 Older	Pi&#xF9; vecchio
+Could not check for updates (no connection to GitHub).	Impossibile cercare aggiornamenti (nessuna connessione a GitHub).
+You are up to date (v{0}).	Sei aggiornato (v{0}).
+Finish or stop the running job before updating.	Termina o interrompi l'attivit&#xE0; in corso prima di aggiornare.
+A new version is available: v{0} (you have v{1}).	&#xC8; disponibile una nuova versione: v{0} (hai la v{1}).
+Download it, check its SHA-256 and install it now? The program restarts.	Scaricarla, verificare il suo SHA-256 e installarla ora? Il programma si riavvia.
+The update failed: {0}	Aggiornamento non riuscito: {0}
 Unpack an ISO first (page 1).	Estrai prima una ISO (pagina 1).
 Select a Windows build first.	Selezionare prima una build di Windows.
 Select a build and load its languages first.	Selezionare una build e caricare prima le sue lingue.
@@ -8745,6 +8905,7 @@ Answer file	File di risposta
 No answer file fixes to undo.	Nessuna correzione del file di risposta da annullare.
 Put the answer file back the way it was before the fixes?	Riportare il file di risposta com'era prima delle correzioni?
 '{0}' is still running. Closing now can leave a mounted image behind (run Clean up next time). Close anyway?	'{0}' &#xE8; ancora in corso. Chiudere ora pu&#xF2; lasciare un'immagine montata (esegui la Pulizia la prossima volta). Chiudere comunque?
+The last update could not be installed. The previous version was started again.	L'ultimo aggiornamento non &#xE8; stato installato. &#xC8; stata riavviata la versione precedente.
 Id	ID
 '@ }
     }
@@ -9058,6 +9219,7 @@ function Set-Busy([bool]$On) {
 }
 function Invoke-Tick {
     Flush-Log
+    try { Step-UpdateCheck } catch { }
     $q = $Script:Sync.Question
     if ($q) {
         $Script:Sync.Question = $null
@@ -9469,6 +9631,74 @@ function Show-PasswordDialog([string]$Mode) {
     return $null
 }
 #endregion
+# ---- update check (engine: src/41_engine_update.ps1) -------------------------------------------------------
+# The release information is fetched in the background (a Task polled by the interface timer), so the window
+# never waits for the network. $Script:UpdInfo holds the newest release when it is newer than this version.
+function Start-UpdateCheck([bool]$Manual) {
+    if ($Script:UpdTask -and -not $Script:UpdTask.IsCompleted) { return }
+    $Script:UpdManual = $Manual
+    $Script:UpdWhen = Get-Date
+    try {
+        $Script:UpdClient = New-Object System.Net.WebClient
+        $Script:UpdClient.Headers.Add('User-Agent', 'Windows-ISO-Updater')
+        $Script:UpdClient.Headers.Add('Accept', 'application/vnd.github+json')
+        $Script:UpdTask = $Script:UpdClient.DownloadStringTaskAsync([Uri]$Script:UpdateApiUrl)
+    } catch {
+        $Script:UpdTask = $null
+        if ($Manual) { Show-Msg (T 'Could not check for updates (no connection to GitHub).') 'Warning' }
+    }
+}
+# Called by the interface timer.
+function Step-UpdateCheck {
+    $t = $Script:UpdTask
+    if (-not $t) { return }
+    if (-not $t.IsCompleted) {
+        if (((Get-Date) - $Script:UpdWhen).TotalSeconds -gt 20) { try { $Script:UpdClient.CancelAsync() } catch { } }
+        return
+    }
+    $Script:UpdTask = $null
+    $manual = $Script:UpdManual
+    $info = $null
+    if (-not $t.IsFaulted -and -not $t.IsCanceled) { $info = ConvertTo-UpdateInfo $t.Result }
+    try { $Script:UpdClient.Dispose() } catch { }
+    if (-not $info) {
+        if ($manual) { Show-Msg (T 'Could not check for updates (no connection to GitHub).') 'Warning' }
+        return
+    }
+    if (-not (Test-UpdateNewer $info.Version $Script:AppVersion)) {
+        if ($manual) { Show-Msg ((T 'You are up to date (v{0}).') -f $Script:AppVersion) }
+        return
+    }
+    $Script:UpdInfo = $info
+    $Script:U.UpdateBtn.Visibility = 'Visible'
+    Add-Log "Update available: v$($info.Version)"
+    # ask once per version on start; the title-bar button stays for later
+    if ($manual -or ([string]$Script:Cfg.SkippedVersion -ne $info.Version)) {
+        $Script:Cfg.SkippedVersion = $info.Version
+        try { Save-Settings } catch { }
+        Invoke-UpdatePrompt
+    }
+}
+function Invoke-UpdatePrompt {
+    $i = $Script:UpdInfo
+    if (-not $i) { return }
+    if ($Script:Busy) { Show-Msg (T 'Finish or stop the running job before updating.') 'Warning'; return }
+    $q = ((T 'A new version is available: v{0} (you have v{1}).') -f $i.Version, $Script:AppVersion)
+    if ($i.Notes) { $q += "`n`n" + $i.Notes }
+    $q += "`n`n" + (T 'Download it, check its SHA-256 and install it now? The program restarts.')
+    if (-not (Confirm-Ui $q)) { return }
+    try {
+        $W.Cursor = [Windows.Input.Cursors]::Wait
+        $new = Save-UpdateFile $i
+        Start-UpdateHelper $new $env:W10U_SELF
+    } catch {
+        $Script:W.Cursor = $null
+        Show-Msg ((T 'The update failed: {0}') -f $_.Exception.Message) 'Error'
+        return
+    }
+    $Script:W.Cursor = $null
+    $Script:W.Close()
+}
 
 #region ---------------------------------------------------------------- page actions
 function Test-Unpacked {
@@ -9637,7 +9867,7 @@ try {
     })
     $Script:Busy = $false
     $Script:IsoAccepted = @{}
-    $Script:CfgToggles = @('KeepOnlySelected', 'NetFx3', 'NetFx481', 'ResetBase', 'BootDrivers', 'ForceUnsigned', 'NoPrompt', 'Boot2023', 'SplitFat32', 'SignCleanup', 'InstallOemDrivers', 'SignOnlyThisPc', 'SignIsolate', 'ParallelBoot', 'DefenderExclude', 'BootSkipPE')
+    $Script:CfgToggles = @('KeepOnlySelected', 'NetFx3', 'NetFx481', 'ResetBase', 'BootDrivers', 'ForceUnsigned', 'NoPrompt', 'Boot2023', 'SplitFat32', 'SignCleanup', 'InstallOemDrivers', 'SignOnlyThisPc', 'SignIsolate', 'ParallelBoot', 'DefenderExclude', 'BootSkipPE', 'CheckUpdates')
     $Script:Cfg = Import-Settings
     Initialize-Paths
     $Script:S = Import-State
@@ -9672,6 +9902,8 @@ try {
     $U.CloseBtn.Add_Click({ $Script:W.Close() })
     # top right: theme switch, and the display / accessibility panel (theme, text size, font)
     $U.CoffeeBtn.Add_Click({ Start-Process $Script:CoffeeUrl })
+    $U.UpdateBtn.Add_Click({ Invoke-UpdatePrompt })
+    $U.UpdateNowBtn.Add_Click({ Start-UpdateCheck $true })
     $U.ThemeBtn.Add_Click({
         $Script:Cfg.UiTheme = if ($Script:ThemeNow -eq 'Light') { 'Dark' } else { 'Light' }
         Save-Settings; Set-Theme; Update-Ui
@@ -9990,6 +10222,9 @@ try {
     })
     $Script:Timer.Start()
 
+    if (Test-Path -LiteralPath (Join-Path $Script:Root 'update-failed.txt')) { Show-Msg (T 'The last update could not be installed. The previous version was started again.') 'Warning' }
+    try { Remove-OldUpdateFiles } catch { }
+    if ($Script:Cfg.CheckUpdates) { Start-UpdateCheck $false }
     try { Update-Ui } catch { Write-Err "Could not refresh every page: $($_.Exception.Message)" }
     Write-Title "$Script:AppTitle v$Script:AppVersion"
     Write-Info "Work folder: $($Script:P.Work)"
