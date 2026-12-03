@@ -264,6 +264,7 @@ __RES__
         </StackPanel>
       </StackPanel>
       <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,8,10,0">
+        <Button x:Name="UpdateBtn" Style="{StaticResource Btn}" Visibility="Collapsed" Background="#3DDC97" Foreground="#1A1A1A" FontWeight="SemiBold" FontSize="12" Padding="12,0" Height="28" Margin="0,2,8,0" Content="Update available" ToolTip="A new version is available - click to update" AutomationProperties.Name="A new version is available - click to update"/>
         <Button x:Name="CoffeeBtn" Style="{StaticResource Btn}" Background="#FFDD00" Foreground="#1A1A1A" FontWeight="SemiBold" FontSize="12" Padding="12,0" Height="28" Margin="0,2,12,0" Content="Buy me a coffee" ToolTip="Buy me a coffee - support this project" AutomationProperties.Name="Buy me a coffee - support this project"/>
         <Button x:Name="ThemeBtn" Style="{StaticResource Chrome}" FontSize="14" Content="&#xE706;" ToolTip="Light theme" AutomationProperties.Name="Switch to the light theme"/>
         <Button x:Name="A11yBtn" Style="{StaticResource Chrome}" FontSize="14" Content="&#xE776;" ToolTip="Display and accessibility: theme, text size, font" AutomationProperties.Name="Display and accessibility settings"/>

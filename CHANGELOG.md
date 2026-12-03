@@ -1,5 +1,14 @@
 # Changelog
 
+## v4.8.0 — 2026-12-03
+
+**Stable release.** Adds an update checker and a one-click updater. Everything else works exactly like 4.7.5.
+
+### Added
+- When the program starts it looks up the newest stable release on GitHub (in the background; the window never waits for it). If a newer version exists, a green **Update available** button appears in the title bar and you are asked once per version whether to update. Turn the check off, or run it by hand, on the Options page.
+- **Update now** downloads the new `.cmd`, checks it against the SHA-256 published with the release, checks that it is the expected version of this program, then closes, swaps the file and starts the new version. Nothing is installed without your OK, and never while a job is running. If the swap fails, the old version is started again.
+- New settings `CheckUpdates` and `SkippedVersion` (kept across versions in `Windows-ISO-Updater.settings.json`); the new texts are translated into every interface language.
+
 ## v4.7.5 — 2026-12-03
 
 **Stable release.** Security hardening of the tool downloads. Everything else works exactly like 4.7.4.

@@ -393,5 +393,16 @@
  "Automatic downloads are unavailable for this selection. Import a matching CAB or use a direct Microsoft link.": "Las descargas automáticas no están disponibles para esta selección. Importe un CAB compatible o use un enlace directo de Microsoft.",
  "Automatic language downloads: {0}": "Descargas automáticas de idiomas: {0}",
  "Buy me a coffee": "Invítame a un café",
- "Buy me a coffee - support this project": "Invítame a un café - apoya este proyecto"
+ "Buy me a coffee - support this project": "Invítame a un café - apoya este proyecto",
+ "Update available": "Actualización disponible",
+ "A new version is available - click to update": "Hay una nueva versión disponible: haga clic para actualizar",
+ "Check for a new version when the program starts": "Buscar una nueva versión al iniciar el programa",
+ "Check for updates now": "Buscar actualizaciones ahora",
+ "Could not check for updates (no connection to GitHub).": "No se pudo buscar actualizaciones (sin conexión con GitHub).",
+ "You are up to date (v{0}).": "Está al día (v{0}).",
+ "Finish or stop the running job before updating.": "Termine o detenga el trabajo en curso antes de actualizar.",
+ "A new version is available: v{0} (you have v{1}).": "Hay una nueva versión disponible: v{0} (tiene la v{1}).",
+ "Download it, check its SHA-256 and install it now? The program restarts.": "¿Descargarla, comprobar su SHA-256 e instalarla ahora? El programa se reinicia.",
+ "The update failed: {0}": "La actualización falló: {0}",
+ "The last update could not be installed. The previous version was started again.": "No se pudo instalar la última actualización. Se volvió a iniciar la versión anterior."
 }
