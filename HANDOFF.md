@@ -1,11 +1,14 @@
 # HANDOFF — Windows ISO Updater
 
 ## 1. Goal
-- Maintain and release the Windows ISO Updater: one self-elevating `.cmd` (batch + PowerShell/WPF GUI) that updates a Windows 10/11 ISO (updates, drivers, re-signing, rebuild). Latest work: Buy Me a Coffee text button + start maximized, released as **4.7.4** (stable).
+- Maintain and release the Windows ISO Updater: one self-elevating `.cmd` (batch + PowerShell/WPF GUI) that updates a Windows 10/11 ISO (updates, drivers, re-signing, rebuild). Latest work: **4.7.5** (download hardening, released) and **4.8.0** (update checker + verified one-click updater, PR #31, not yet merged/released).
 
 ## 2. Current status
-- App version **4.7.4** (stable, 2026-11-14): the title-bar coffee control (`CoffeeBtn`) is now a yellow (`#FFDD00`, dark text) text button "Buy me a coffee" using the `Btn` style, opening `$Script:CoffeeUrl` = `https://buymeacoffee.com/j0p3s` (`src/10_engine_head.ps1`; click handler in `src/55_gui_main.ps1`). Yellow is `#FFDD00`, not `#FFC857`, so the light-theme colour remap in `src/50_gui.ps1` does not touch it. New text "Buy me a coffee" translated in all 5 `src/lang/*.json`.
+- App version on this branch **4.8.0** (`update-checker`, PR #31, open). `main` is at **4.7.5** (released stable 2026-12-03; pushed straight to `main`, the release workflow passed). 4.7.4 details: coffee text button `CoffeeBtn` (`#FFDD00`, `src/10_engine_head.ps1` + `src/55_gui_main.ps1`) and the maximized start (`Set-WorkAreaMax`).
 - The window starts maximized: `$W.Add_Loaded({ Set-WorkAreaMax $true })` in `src/55_gui_main.ps1` (manual work-area maximize; a real WPF Maximized would cover the taskbar).
+- **4.7.5** (released): anchored the Microsoft signer regex (`O=Microsoft Corporation` exactly) in `src/30_engine_tools.ps1` and `src/29_engine_isocheck.ps1`; `adksetup.exe` now goes into its own `tools/adk-<random>` folder instead of `%TEMP%`; ADK and NuGet downloads have timeouts and clear errors.
+- **4.8.0** (PR #31): update checker + self-update. Engine `src/41_engine_update.ps1` (`ConvertTo-UpdateInfo`, `Test-UpdateNewer`, `Get-ExpectedSha256`, `Save-UpdateFile` = download + SHA-256 + header/version check into `tools/update-<random>`, `Start-UpdateHelper` = hidden PowerShell helper that waits for the program and its parent `cmd`, swaps the versioned `.cmd`, relaunches; starts the old one again on failure). GUI `src/52_gui_update.ps1` (background `WebClient` Task polled from `Invoke-Tick`; `UpdateBtn` in the title bar; `UpdateNowBtn` + `cfg_CheckUpdates` on Options). Settings `CheckUpdates`/`SkippedVersion` are added by a `build.py` `edit()` on `SignCleanup`. Asks once per version; refuses while `$Script:Busy`. Tests: `tests/update.tests.ps1` (24 checks) and a manual helper swap test.
+- Commits to GitHub must use the account noreply address (`<id>+j0p3s@users.noreply.github.com`), or the push is rejected with "email privacy restrictions".
 - **v4.7.4 published** stable + latest on 2026-11-14: PR #29 squash-merged as `1408030`, then Actions -> release on `main` (`prerelease=false`). Assets: `.cmd` + `.sha256`; `.cmd` digest `sha256:b68ea469f52d58c0545d993f0a00683d0ebe74a740db0c7843c7840a3350b591`. Only v4.7.3 and v4.7.4 exist as releases.
 - Earlier: 4.7.3 added the heart icon button; on 2026-11-13 the owner deleted all older GitHub releases. README/CHANGELOG link to no deleted release.
 - License: **GPL-3.0-or-later** since PR #25; versions up to 4.7.1 stay available under MIT.
@@ -13,7 +16,7 @@
 - **Commit history is kept on purpose** (owner, 2026-11-13): needed to trace bugs later. Never rewrite or squash `main`'s existing history.
 
 ## 3. Key decisions
-- Replies to the owner in **Portuguese**.
+- Replies to the owner in the language they write (English in the latest sessions; earlier sessions used Portuguese).
 - `CLAUDE.md` holds the durable facts (commands, architecture, gotchas, release); this file holds session state only. Don't duplicate.
 - Branch reuse after a merged PR: restart from `origin/main`, then `git merge -s ours origin/ccr-0ebf53e0-gw0121`, then normal push — because **force-push is blocked**.
 - PRs: draft first, squash-merge once CI is green (squash keeps one commit per change on `main`). The owner merges or explicitly asks Claude to.
@@ -26,6 +29,8 @@
 - `curl` to api.github.com from the container → "GitHub access to this repository is not enabled"; use the `mcp__github__*` tools (check runs, `actions_list`, `actions_run_trigger`, `get_release_by_tag`).
 - The `release` workflow attaches only the `.cmd` + `.sha256`; the ZIP bundles come only from `promote-release`. Don't link a release ZIP in the README for a direct stable release.
 - Local test runs: `run-tests.ps1` prints failures as indented `  FAIL ...` lines, so `grep "^FAIL "` misses them. Use `grep -E "^\s*FAIL|^FAILED"` (4.7.4's first CI run failed on `theme.tests.ps1` while a wrong local grep showed 0).
+- On a Windows machine 7 suites fail even on unmodified `main` (automatic-languages, gui-engine, signing, sign-speed, sign-engines, install-check, service: they need Linux paths/tools). Compare against a clean `git worktree` of `HEAD` before blaming a change; CI on Linux is the reference.
+- The update check is not tested against the real GitHub API; unit tests stub `Invoke-WebRequest`. The WPF button/dialogs were not exercised in a live window.
 - New colours in XAML or `New-Brush` need an entry in `$Script:LightColors` (`src/50_gui.ps1`), or `theme.tests.ps1` fails; the coffee button maps `FFDD00`/`1A1A1A` to themselves.
 - Older: `@()` around a `New-Object List[object]` broke startup on Windows (4.2.0/4.3.0) while tests passed — tests on PS7 don't catch PS5.1 issues.
 - Older (4.7.0): forcing HTTP language-pack URLs to HTTPS → `SEC_E_WRONG_PRINCIPAL`; keep the URL from UUP metadata as-is.
@@ -40,17 +45,17 @@
 - `src/iso-hashes.json`, `src/isohashes.py` — known ISO hashes; refresh before releases.
 - `tests/run-tests.ps1` — runs all suites; `tests/fake/` — stand-in tools.
 - `CHANGELOG.md` — release notes source; `.github/workflows/{tests,release,promote-release}.yml`.
-- `Windows-ISO-updater-GUI_v4.7.4.cmd` — generated; never edit.
+- `Windows-ISO-updater-GUI_v4.8.0.cmd` — generated; never edit.
 
 ## 6. Next steps
-1. Wait for the owner's next request.
+1. Owner decides on PR #31: merge it, then run `release.yml` on `main` for 4.8.0 (`prerelease=false`). Verify the update button and the update prompt in a live window on Windows, in both themes.
 2. If old tags still exist after the release cleanup, ask the owner before deleting them (they keep the history findable; release-note compare links use them).
 3. For any change, first: `git fetch origin main && git checkout -B ccr-0ebf53e0-gw0121 origin/main`, then `git merge -s ours origin/ccr-0ebf53e0-gw0121`.
 4. Before any release, run `python3 src/isohashes.py`. Stable release: bump version, CHANGELOG `## vX.Y.Z — date` starting `**Stable release.**`, README badge/start line/table, `bug_report.yml`; merge; run `release.yml` on `main` with `prerelease=false`.
 5. Optional: refresh `docs/screenshots/01-source.png` (ISO check, coffee button, maximized window). `docs/HANDOFF.md` was removed in 4.7.4 (stale).
 
 ## 7. Open questions / gotchas
-- The coffee text button (look in both themes, title-bar fit) and the maximized start are not verified on Windows; check on the next manual run.
+- The coffee text button, the maximized start and the new **Update available** button/prompt are not verified on Windows; check on the next manual run (also that the helper swap works when the `.cmd` sits in a protected folder).
 - A full **Run everything** (slipstream + ISO build) on Windows hasn't been verified by logs in recent versions; only manual Windows runs cover DISM/WPF.
 - Never publish private data from user logs (user/PC/account names, paths, product keys, Wi-Fi names), `signing/`, or `*.pfx` files.
 - Every new GUI string needs all 5 translations or `lang.tests.ps1` fails; CI fails if the rebuilt `.cmd` isn't committed.
