@@ -39,7 +39,9 @@ function Save-UpdateFile($Info) {
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     $file = Join-Path $dir $Info.Name
     try {
-        $shaText = [string](Invoke-WebRequest -Uri $Info.ShaUrl -UseBasicParsing -TimeoutSec 60).Content
+        # GitHub serves the .sha256 asset as application/octet-stream: Windows PowerShell 5.1 then returns the bytes, not text
+        $raw = (Invoke-WebRequest -Uri $Info.ShaUrl -UseBasicParsing -TimeoutSec 60).Content
+        $shaText = if ($raw -is [byte[]]) { [Text.Encoding]::UTF8.GetString($raw) } else { [string]$raw }
         $expected = Get-ExpectedSha256 $shaText
         if (-not $expected) { throw 'The checksum file of the release is not valid.' }
         Invoke-WebRequest -Uri $Info.Url -OutFile $file -UseBasicParsing -TimeoutSec 300
