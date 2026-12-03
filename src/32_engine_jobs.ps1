@@ -336,6 +336,8 @@ function Invoke-Job([string]$Job, $A) {
     } catch {
         Write-Err $_.Exception.Message
         Add-Log ($_ | Out-String)
+        # a servicing job that failed half-way must not leave images mounted (they lock the work folder)
+        if ($Job -in 'Service', 'All') { try { if (Test-Path -LiteralPath (Join-Path $Script:P.Work 'mnt')) { Clear-Mounts } } catch { } }
         throw
     } finally {
         try { Disable-DefenderSkip } catch { }

@@ -1,5 +1,14 @@
 # Changelog
 
+## v4.8.1 — 2026-12-03
+
+**Stable release.** Cleanup fixes found in a code review. Everything else works exactly like 4.8.0.
+
+### Fixed
+- Signing: if adding the temporary driver-signing certificate to one Windows certificate store failed, the copy already added to the other store stayed trusted. It is now removed again, and the stores are always closed.
+- A servicing job that fails half-way now discards its leftover image mounts right away instead of at the next start.
+- The updater's start-up cleanup only removes update folders older than one hour, so a second running copy cannot lose its download.
+
 ## v4.8.0 — 2026-12-03
 
 **Stable release.** Adds an update checker and a one-click updater. Everything else works exactly like 4.7.5.

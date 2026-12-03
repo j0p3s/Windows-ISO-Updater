@@ -1,6 +1,6 @@
 @echo off
 :: ===========================================================================
-::  Windows-ISO-updater-GUI_v4.8.0.cmd  -  one file, graphical interface
+::  Windows-ISO-updater-GUI_v4.8.1.cmd  -  one file, graphical interface
 ::  Windows ISO Updater: the file name carries the version (vX.X.X).
 ::  - unpacks a Windows 10 or Windows 11 ISO and detects its build
 ::  - downloads its updates from the Microsoft Update Catalog
@@ -29,7 +29,7 @@ exit /b
 
 :admin_ok
 set "W10U_SELF=%~f0"
-echo Starting Windows ISO Updater v4.8.0 ...  (this window hides when the program opens)
+echo Starting Windows ISO Updater v4.8.1 ...  (this window hides when the program opens)
 "%PSEXE%" -NoProfile -STA -ExecutionPolicy Bypass -Command "$t=[IO.File]::ReadAllText($env:W10U_SELF);$i=$t.IndexOf('#'+'PS-BEGIN');Invoke-Expression $t.Substring($i)"
 if errorlevel 1 pause
 exit /b
@@ -45,7 +45,7 @@ $ProgressPreference    = 'SilentlyContinue'
 
 $Script:AppName      = 'Windows-ISO-Updater'
 $Script:AppTitle     = 'Windows ISO Updater'
-$Script:AppVersion   = '4.8.0'
+$Script:AppVersion   = '4.8.1'
 $Script:Root         = Split-Path -Parent $env:W10U_SELF
 $ToolsDir            = Join-Path $Script:Root 'tools'
 $IsoPath             = $null
@@ -2943,7 +2943,9 @@ Start-Process -FilePath $start -WorkingDirectory (Split-Path -Parent $start)
 function Remove-OldUpdateFiles {
     $t = Join-Path $Script:Root 'tools'
     if (-not (Test-Path -LiteralPath $t)) { return }
+    # only folders older than an hour: a second copy of the program may be in the middle of an update
     Get-ChildItem -LiteralPath $t -Directory -Filter 'update-*' -ErrorAction SilentlyContinue |
+        Where-Object { $_.LastWriteTime -lt (Get-Date).AddHours(-1) } |
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath (Join-Path $Script:Root 'update-failed.txt') -Force -ErrorAction SilentlyContinue
 }
@@ -3362,11 +3364,18 @@ function Get-SigningCert($Password) {
 function Add-TempTrust([string]$Cer) {
     $pub = New-Object Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList $Cer
     $added = @()
-    foreach ($name in 'Root', 'TrustedPublisher') {
-        $st = New-Object Security.Cryptography.X509Certificates.X509Store -ArgumentList $name, 'LocalMachine'
-        $st.Open('ReadWrite')
-        if (-not @($st.Certificates | Where-Object { $_.Thumbprint -eq $pub.Thumbprint }).Count) { $st.Add($pub); $added += $name }
-        $st.Close()
+    try {
+        foreach ($name in 'Root', 'TrustedPublisher') {
+            $st = New-Object Security.Cryptography.X509Certificates.X509Store -ArgumentList $name, 'LocalMachine'
+            try {
+                $st.Open('ReadWrite')
+                if (-not @($st.Certificates | Where-Object { $_.Thumbprint -eq $pub.Thumbprint }).Count) { $st.Add($pub); $added += $name }
+            } finally { $st.Close() }
+        }
+    } catch {
+        # a store failed half-way: take the trust back from the stores that were already changed, then report the error
+        try { Remove-TempTrust $Cer $added } catch { Add-Log "Temp trust rollback failed: $($_.Exception.Message)" }
+        throw
     }
     return $added
 }
@@ -3374,7 +3383,10 @@ function Remove-TempTrust([string]$Cer, [string[]]$Stores) {
     $pub = New-Object Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList $Cer
     foreach ($name in @($Stores)) {
         $st = New-Object Security.Cryptography.X509Certificates.X509Store -ArgumentList $name, 'LocalMachine'
-        $st.Open('ReadWrite'); $st.Remove($pub); $st.Close()
+        try {
+            $st.Open('ReadWrite')
+            foreach ($c in @($st.Certificates | Where-Object { $_.Thumbprint -eq $pub.Thumbprint })) { $st.Remove($c) }
+        } finally { $st.Close() }
     }
 }
 function Get-InfCatalogs([string]$Inf) {
@@ -3810,7 +3822,12 @@ function Invoke-SignPackage([string]$Source, [string]$Name, $Password, [bool]$Al
     if ($Engine -eq 'inf2cat') { Write-Info ('Engine: Inf2Cat, up to {0} run(s) at the same time - {1}' -f $Jobs, $scope) }
     else { Write-Info ('Engine: {0} - one catalog per driver folder with the hash of every file in it, {1}; Inf2Cat for a folder it cannot do' -f (Get-SignEngineName $Engine), $scope) }
     try { $res = Invoke-SignFolder $dest $cert $tools.Inf2Cat $All $OnlyThisPc $Isolate $Jobs $Engine $engTool }
-    finally { if ($added.Count) { Remove-TempTrust $cer $added } }
+    finally {
+        if ($added.Count) {
+            try { Remove-TempTrust $cer $added }
+            catch { Write-Warn "Could not remove the temporary certificate trust: $($_.Exception.Message)" }
+        }
+    }
     $rec = [ordered]@{
         Name = $Name; Source = $Source; Path = $dest; InstallDir = "C:\Drivers\$Name"; When = (Get-Date).ToString('yyyy-MM-dd HH:mm')
         Signed = [int]$res.Signed; Failed = [int]$res.Failed; Untouched = [int]$res.Untouched; Thumbprint = $cert.Thumbprint
@@ -5874,6 +5891,8 @@ function Invoke-Job([string]$Job, $A) {
     } catch {
         Write-Err $_.Exception.Message
         Add-Log ($_ | Out-String)
+        # a servicing job that failed half-way must not leave images mounted (they lock the work folder)
+        if ($Job -in 'Service', 'All') { try { if (Test-Path -LiteralPath (Join-Path $Script:P.Work 'mnt')) { Clear-Mounts } } catch { } }
         throw
     } finally {
         try { Disable-DefenderSkip } catch { }
@@ -6143,7 +6162,7 @@ __RES__
           <TextBlock Text="W10" Foreground="White" FontWeight="Bold" FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center"/>
         </Border>
         <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
-          <TextBlock FontSize="15" FontWeight="SemiBold"><Run Text="Windows ISO Updater"/><Run x:Name="VerRun" Text="  v4.8.0" Foreground="#5B6478" FontWeight="Normal" FontSize="12"/></TextBlock>
+          <TextBlock FontSize="15" FontWeight="SemiBold"><Run Text="Windows ISO Updater"/><Run x:Name="VerRun" Text="  v4.8.1" Foreground="#5B6478" FontWeight="Normal" FontSize="12"/></TextBlock>
           <TextBlock Text="updates + drivers + signed NVIDIA mods + autounattend + $OEM$  ->  bootable ISO" Foreground="#8A94A8" FontSize="11"/>
         </StackPanel>
       </StackPanel>
