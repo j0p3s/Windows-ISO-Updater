@@ -1,6 +1,6 @@
 @echo off
 :: ===========================================================================
-::  Windows-ISO-updater-GUI_v4.7.4.cmd  -  one file, graphical interface
+::  Windows-ISO-updater-GUI_v4.7.5.cmd  -  one file, graphical interface
 ::  Windows ISO Updater: the file name carries the version (vX.X.X).
 ::  - unpacks a Windows 10 or Windows 11 ISO and detects its build
 ::  - downloads its updates from the Microsoft Update Catalog
@@ -29,7 +29,7 @@ exit /b
 
 :admin_ok
 set "W10U_SELF=%~f0"
-echo Starting Windows ISO Updater v4.7.4 ...  (this window hides when the program opens)
+echo Starting Windows ISO Updater v4.7.5 ...  (this window hides when the program opens)
 "%PSEXE%" -NoProfile -STA -ExecutionPolicy Bypass -Command "$t=[IO.File]::ReadAllText($env:W10U_SELF);$i=$t.IndexOf('#'+'PS-BEGIN');Invoke-Expression $t.Substring($i)"
 if errorlevel 1 pause
 exit /b
@@ -45,7 +45,7 @@ $ProgressPreference    = 'SilentlyContinue'
 
 $Script:AppName      = 'Windows-ISO-Updater'
 $Script:AppTitle     = 'Windows ISO Updater'
-$Script:AppVersion   = '4.7.4'
+$Script:AppVersion   = '4.7.5'
 $Script:Root         = Split-Path -Parent $env:W10U_SELF
 $ToolsDir            = Join-Path $Script:Root 'tools'
 $IsoPath             = $null
@@ -1529,7 +1529,7 @@ function Test-IsoFolderSignatures([string]$Root) {
         $subj = if ($sig.SignerCertificate) { [string]$sig.SignerCertificate.Subject } else { '' }
         $checked += $rel
         if ($st -ne 'Valid') { $bad += "$rel ($st)" }
-        elseif ($subj -notmatch 'O=Microsoft Corporation') { $bad += "$rel (signed by $($subj -replace '^CN=([^,]+).*$', '$1'))" }
+        elseif ($subj -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') { $bad += "$rel (signed by $($subj -replace '^CN=([^,]+).*$', '$1'))" }
     }
     if (-not (@($checked) -match '^(sources\\)?setup\.exe$') -and -not (@($bad) -match '^(sources\\)?setup\.exe ')) { $bad += 'setup.exe (missing)' }
     if (-not (@($checked) -match '\.efi$') -and -not (@($bad) -match '\.efi ')) { $bad += 'efi\boot\boot*.efi (missing)' }
@@ -3050,7 +3050,7 @@ function Get-VerifyState([string]$Cat, [string]$Inf) {
 #region ---------------------------------------------------------------- tools (oscdimg, Inf2Cat, signtool)
 function Test-MicrosoftSigned([string]$Path) {
     $s = Get-AuthenticodeSignature -LiteralPath $Path
-    return ($s.Status -eq 'Valid' -and $s.SignerCertificate.Subject -match 'O=Microsoft Corporation')
+    return ($s.Status -eq 'Valid' -and $s.SignerCertificate.Subject -match '(^|,\s*)O=Microsoft Corporation(,|$)')
 }
 function Get-Oscdimg {
     $osc = Find-Oscdimg
@@ -3084,11 +3084,15 @@ function Get-Oscdimg {
 # Windows ADK Deployment Tools (oscdimg, and a DISM that can service Windows 11), from Microsoft. Returns the setup exit code.
 function Install-AdkDeploymentTools {
     Write-Step 'Installing the Windows ADK Deployment Tools from Microsoft (a few minutes)'
-    $adk = Join-Path $env:TEMP 'adksetup.exe'
-    Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/?linkid=2289980' -OutFile $adk -UseBasicParsing
-    if (-not (Test-MicrosoftSigned $adk)) { Remove-Item -LiteralPath $adk -Force; throw 'The ADK installer failed the Microsoft signature check.' }
+    # unique folder under tools\ (not a predictable shared TEMP path): the file is verified and then run elevated
+    $adkDir = Join-Path $ToolsDir ('adk-' + [IO.Path]::GetRandomFileName())
+    New-Item -ItemType Directory -Force -Path $adkDir | Out-Null
+    $adk = Join-Path $adkDir 'adksetup.exe'
+    try { Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/?linkid=2289980' -OutFile $adk -UseBasicParsing -TimeoutSec 600 }
+    catch { Remove-Item -LiteralPath $adkDir -Recurse -Force -ErrorAction SilentlyContinue; throw "The ADK installer could not be downloaded: $($_.Exception.Message)" }
+    if (-not (Test-MicrosoftSigned $adk)) { Remove-Item -LiteralPath $adkDir -Recurse -Force; throw 'The ADK installer failed the Microsoft signature check.' }
     $code = Invoke-Exe $adk '/quiet /norestart /ceip off /features OptionId.DeploymentTools'
-    Remove-Item -LiteralPath $adk -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $adkDir -Recurse -Force -ErrorAction SilentlyContinue
     return $code
 }
 function Find-Tool([string]$Name) {
@@ -3119,7 +3123,8 @@ function Save-NuPkg([string]$Id) {
     $file = Join-Path $dl "$lid.$ver.nupkg"
     if (-not (Test-Path -LiteralPath $file) -or (Get-Item -LiteralPath $file).Length -eq 0) {
         Write-Sub "downloading $Id $ver from nuget.org"
-        Invoke-WebRequest -Uri "https://api.nuget.org/v3-flatcontainer/$lid/$ver/$lid.$ver.nupkg" -OutFile $file -UseBasicParsing
+        try { Invoke-WebRequest -Uri "https://api.nuget.org/v3-flatcontainer/$lid/$ver/$lid.$ver.nupkg" -OutFile $file -UseBasicParsing -TimeoutSec 600 }
+        catch { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue; throw "Download of $Id $ver failed: $($_.Exception.Message)" }
     }
     return $file
 }
@@ -3149,7 +3154,7 @@ function Get-FromNuGet([string]$Exe, [string[]]$Packages, [string]$Prefer) {
             if (Expand-Tool $nupkg $Exe $dest $Prefer) {
                 $exePath = Join-Path $dest $Exe
                 $sig = Get-AuthenticodeSignature -LiteralPath $exePath
-                if ($sig.Status -eq 'Valid' -and $sig.SignerCertificate.Subject -match 'O=Microsoft Corporation') { Write-Ok "$Exe extracted from $pkg (Microsoft signature valid)"; return $exePath }
+                if ($sig.Status -eq 'Valid' -and $sig.SignerCertificate.Subject -match '(^|,\s*)O=Microsoft Corporation(,|$)') { Write-Ok "$Exe extracted from $pkg (Microsoft signature valid)"; return $exePath }
                 if ($sig.Status -eq 'NotSigned') {
                     # Some kit tools (Inf2Cat is .NET) carry no Authenticode signature of their own; the package
                     # itself comes from nuget.org over HTTPS under Microsoft's reserved Microsoft.* prefix.
@@ -6035,7 +6040,7 @@ __RES__
           <TextBlock Text="W10" Foreground="White" FontWeight="Bold" FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center"/>
         </Border>
         <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
-          <TextBlock FontSize="15" FontWeight="SemiBold"><Run Text="Windows ISO Updater"/><Run x:Name="VerRun" Text="  v4.7.4" Foreground="#5B6478" FontWeight="Normal" FontSize="12"/></TextBlock>
+          <TextBlock FontSize="15" FontWeight="SemiBold"><Run Text="Windows ISO Updater"/><Run x:Name="VerRun" Text="  v4.7.5" Foreground="#5B6478" FontWeight="Normal" FontSize="12"/></TextBlock>
           <TextBlock Text="updates + drivers + signed NVIDIA mods + autounattend + $OEM$  ->  bootable ISO" Foreground="#8A94A8" FontSize="11"/>
         </StackPanel>
       </StackPanel>

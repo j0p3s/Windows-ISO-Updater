@@ -91,7 +91,7 @@ function Test-IsoFolderSignatures([string]$Root) {
         $subj = if ($sig.SignerCertificate) { [string]$sig.SignerCertificate.Subject } else { '' }
         $checked += $rel
         if ($st -ne 'Valid') { $bad += "$rel ($st)" }
-        elseif ($subj -notmatch 'O=Microsoft Corporation') { $bad += "$rel (signed by $($subj -replace '^CN=([^,]+).*$', '$1'))" }
+        elseif ($subj -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') { $bad += "$rel (signed by $($subj -replace '^CN=([^,]+).*$', '$1'))" }
     }
     if (-not (@($checked) -match '^(sources\\)?setup\.exe$') -and -not (@($bad) -match '^(sources\\)?setup\.exe ')) { $bad += 'setup.exe (missing)' }
     if (-not (@($checked) -match '\.efi$') -and -not (@($bad) -match '\.efi ')) { $bad += 'efi\boot\boot*.efi (missing)' }

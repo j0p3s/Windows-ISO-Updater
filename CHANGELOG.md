@@ -1,5 +1,16 @@
 # Changelog
 
+## v4.7.5 — 2026-12-03
+
+**Stable release.** Security hardening of the tool downloads. Everything else works exactly like 4.7.4.
+
+### Security
+- The Microsoft signature check now requires the signer's organisation to be exactly `Microsoft Corporation` (it used to accept any subject that merely contained that text). Used for the ADK installer, tools unpacked from NuGet packages and the ISO file check.
+- The ADK installer is saved in its own fresh folder under `tools\` instead of the predictable `%TEMP%dksetup.exe`, so it cannot be swapped between the signature check and the elevated run.
+
+### Fixed
+- The ADK and NuGet downloads now time out after 10 minutes and report a clear error (a half-downloaded file is removed) instead of failing with a raw exception.
+
 ## v4.7.4 — 2026-11-14
 
 **Stable release.** The Buy Me a Coffee button in the title bar is now a proper text button, and the window starts maximized. Everything else works exactly like 4.7.3; settings and work folders are kept. To upgrade, download the new `.cmd` and use it in place of the old one.

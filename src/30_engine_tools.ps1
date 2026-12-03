@@ -202,7 +202,7 @@ function Get-VerifyState([string]$Cat, [string]$Inf) {
 #region ---------------------------------------------------------------- tools (oscdimg, Inf2Cat, signtool)
 function Test-MicrosoftSigned([string]$Path) {
     $s = Get-AuthenticodeSignature -LiteralPath $Path
-    return ($s.Status -eq 'Valid' -and $s.SignerCertificate.Subject -match 'O=Microsoft Corporation')
+    return ($s.Status -eq 'Valid' -and $s.SignerCertificate.Subject -match '(^|,\s*)O=Microsoft Corporation(,|$)')
 }
 function Get-Oscdimg {
     $osc = Find-Oscdimg
@@ -236,11 +236,15 @@ function Get-Oscdimg {
 # Windows ADK Deployment Tools (oscdimg, and a DISM that can service Windows 11), from Microsoft. Returns the setup exit code.
 function Install-AdkDeploymentTools {
     Write-Step 'Installing the Windows ADK Deployment Tools from Microsoft (a few minutes)'
-    $adk = Join-Path $env:TEMP 'adksetup.exe'
-    Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/?linkid=2289980' -OutFile $adk -UseBasicParsing
-    if (-not (Test-MicrosoftSigned $adk)) { Remove-Item -LiteralPath $adk -Force; throw 'The ADK installer failed the Microsoft signature check.' }
+    # unique folder under tools\ (not a predictable shared TEMP path): the file is verified and then run elevated
+    $adkDir = Join-Path $ToolsDir ('adk-' + [IO.Path]::GetRandomFileName())
+    New-Item -ItemType Directory -Force -Path $adkDir | Out-Null
+    $adk = Join-Path $adkDir 'adksetup.exe'
+    try { Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/?linkid=2289980' -OutFile $adk -UseBasicParsing -TimeoutSec 600 }
+    catch { Remove-Item -LiteralPath $adkDir -Recurse -Force -ErrorAction SilentlyContinue; throw "The ADK installer could not be downloaded: $($_.Exception.Message)" }
+    if (-not (Test-MicrosoftSigned $adk)) { Remove-Item -LiteralPath $adkDir -Recurse -Force; throw 'The ADK installer failed the Microsoft signature check.' }
     $code = Invoke-Exe $adk '/quiet /norestart /ceip off /features OptionId.DeploymentTools'
-    Remove-Item -LiteralPath $adk -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $adkDir -Recurse -Force -ErrorAction SilentlyContinue
     return $code
 }
 function Find-Tool([string]$Name) {
@@ -271,7 +275,8 @@ function Save-NuPkg([string]$Id) {
     $file = Join-Path $dl "$lid.$ver.nupkg"
     if (-not (Test-Path -LiteralPath $file) -or (Get-Item -LiteralPath $file).Length -eq 0) {
         Write-Sub "downloading $Id $ver from nuget.org"
-        Invoke-WebRequest -Uri "https://api.nuget.org/v3-flatcontainer/$lid/$ver/$lid.$ver.nupkg" -OutFile $file -UseBasicParsing
+        try { Invoke-WebRequest -Uri "https://api.nuget.org/v3-flatcontainer/$lid/$ver/$lid.$ver.nupkg" -OutFile $file -UseBasicParsing -TimeoutSec 600 }
+        catch { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue; throw "Download of $Id $ver failed: $($_.Exception.Message)" }
     }
     return $file
 }
@@ -301,7 +306,7 @@ function Get-FromNuGet([string]$Exe, [string[]]$Packages, [string]$Prefer) {
             if (Expand-Tool $nupkg $Exe $dest $Prefer) {
                 $exePath = Join-Path $dest $Exe
                 $sig = Get-AuthenticodeSignature -LiteralPath $exePath
-                if ($sig.Status -eq 'Valid' -and $sig.SignerCertificate.Subject -match 'O=Microsoft Corporation') { Write-Ok "$Exe extracted from $pkg (Microsoft signature valid)"; return $exePath }
+                if ($sig.Status -eq 'Valid' -and $sig.SignerCertificate.Subject -match '(^|,\s*)O=Microsoft Corporation(,|$)') { Write-Ok "$Exe extracted from $pkg (Microsoft signature valid)"; return $exePath }
                 if ($sig.Status -eq 'NotSigned') {
                     # Some kit tools (Inf2Cat is .NET) carry no Authenticode signature of their own; the package
                     # itself comes from nuget.org over HTTPS under Microsoft's reserved Microsoft.* prefix.
