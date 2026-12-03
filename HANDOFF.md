@@ -1,14 +1,17 @@
 # HANDOFF — Windows ISO Updater
 
 ## 1. Goal
-- Maintain and release the Windows ISO Updater: one self-elevating `.cmd` (batch + PowerShell/WPF GUI) that updates a Windows 10/11 ISO (updates, drivers, re-signing, rebuild). Latest work: **4.7.5** (download hardening, released) and **4.8.0** (update checker + verified one-click updater, PR #31, not yet merged/released).
+- Maintain and release the Windows ISO Updater: one self-elevating `.cmd` (batch + PowerShell/WPF GUI) that updates a Windows 10/11 ISO (updates, drivers, re-signing, rebuild). Latest work: 4.7.5 (download hardening), 4.8.0 (update checker + verified one-click updater), 4.8.1 (cleanup fixes), 4.8.2 (docs only). All released stable.
 
 ## 2. Current status
-- App version on this branch **4.8.0** (`update-checker`, PR #31, open). `main` is at **4.7.5** (released stable 2026-12-03; pushed straight to `main`, the release workflow passed). 4.7.4 details: coffee text button `CoffeeBtn` (`#FFDD00`, `src/10_engine_head.ps1` + `src/55_gui_main.ps1`) and the maximized start (`Set-WorkAreaMax`).
+- App version **4.8.2** (stable, 2026-12-03). Releases 4.7.5, 4.8.0, 4.8.1 and 4.8.2 were all made on 2026-12-03 with `release.yml` on `main`; 4.8.0 and 4.8.1 went through PRs #31 and #32 (squash-merged, CI green). 4.7.4 details: coffee text button `CoffeeBtn` and the maximized start (`Set-WorkAreaMax`).
 - The window starts maximized: `$W.Add_Loaded({ Set-WorkAreaMax $true })` in `src/55_gui_main.ps1` (manual work-area maximize; a real WPF Maximized would cover the taskbar).
 - **4.7.5** (released): anchored the Microsoft signer regex (`O=Microsoft Corporation` exactly) in `src/30_engine_tools.ps1` and `src/29_engine_isocheck.ps1`; `adksetup.exe` now goes into its own `tools/adk-<random>` folder instead of `%TEMP%`; ADK and NuGet downloads have timeouts and clear errors.
 - **4.8.0** (PR #31): update checker + self-update. Engine `src/41_engine_update.ps1` (`ConvertTo-UpdateInfo`, `Test-UpdateNewer`, `Get-ExpectedSha256`, `Save-UpdateFile` = download + SHA-256 + header/version check into `tools/update-<random>`, `Start-UpdateHelper` = hidden PowerShell helper that waits for the program and its parent `cmd`, swaps the versioned `.cmd`, relaunches; starts the old one again on failure). GUI `src/52_gui_update.ps1` (background `WebClient` Task polled from `Invoke-Tick`; `UpdateBtn` in the title bar; `UpdateNowBtn` + `cfg_CheckUpdates` on Options). Settings `CheckUpdates`/`SkippedVersion` are added by a `build.py` `edit()` on `SignCleanup`. Asks once per version; refuses while `$Script:Busy`. Tests: `tests/update.tests.ps1` (24 checks) and a manual helper swap test.
 - Commits to GitHub must use the account noreply address (`<id>+j0p3s@users.noreply.github.com`), or the push is rejected with "email privacy restrictions".
+- **4.8.1** (PR #32): `Add-TempTrust`/`Remove-TempTrust` in `src/31_engine_sign.ps1` roll back and always close the LocalMachine stores (removal by the store's own matching certs; failures only warn); `Invoke-Job` catch in `src/32_engine_jobs.ps1` runs `Clear-Mounts` for Service/All when `mnt` exists; `Remove-OldUpdateFiles` only removes `tools/update-*` older than 1 hour. Reviewed with PAL (`openai/gpt-5.2` through OpenRouter).
+- Review results not acted on: the SHA-256 for the updater comes from the same release (needs a signed `.cmd` or an external checksum to improve); catalog pick by `LastWriteTime` in `src/31_engine_sign.ps1` (fallback path only); `build.py` fixed line ranges on `engine_v1.ps1`. A claim that the update helper's pre-quoted arguments break paths with spaces was tested and is false (works on Windows PowerShell 5.1).
+- PAL notes: Gemini models are often 503/429/404; OpenRouter works with `openai/gpt-5.2`, while `anthropic/claude-opus-4.5` fails with 402 (credits). Rust port (rust-anything) was evaluated and rejected: WPF + DISM + Windows state does not fit record/replay; at most port one small pure piece as a CLI.
 - **v4.7.4 published** stable + latest on 2026-11-14: PR #29 squash-merged as `1408030`, then Actions -> release on `main` (`prerelease=false`). Assets: `.cmd` + `.sha256`; `.cmd` digest `sha256:b68ea469f52d58c0545d993f0a00683d0ebe74a740db0c7843c7840a3350b591`. Only v4.7.3 and v4.7.4 exist as releases.
 - Earlier: 4.7.3 added the heart icon button; on 2026-11-13 the owner deleted all older GitHub releases. README/CHANGELOG link to no deleted release.
 - License: **GPL-3.0-or-later** since PR #25; versions up to 4.7.1 stay available under MIT.
@@ -48,7 +51,7 @@
 - `Windows-ISO-updater-GUI_v4.8.0.cmd` — generated; never edit.
 
 ## 6. Next steps
-1. Owner decides on PR #31: merge it, then run `release.yml` on `main` for 4.8.0 (`prerelease=false`). Verify the update button and the update prompt in a live window on Windows, in both themes.
+1. Wait for the owner's next request. Verify the **Update available** button/prompt and the helper swap in a live Windows window (both themes, `.cmd` in a protected folder).
 2. If old tags still exist after the release cleanup, ask the owner before deleting them (they keep the history findable; release-note compare links use them).
 3. For any change, first: `git fetch origin main && git checkout -B ccr-0ebf53e0-gw0121 origin/main`, then `git merge -s ours origin/ccr-0ebf53e0-gw0121`.
 4. Before any release, run `python3 src/isohashes.py`. Stable release: bump version, CHANGELOG `## vX.Y.Z — date` starting `**Stable release.**`, README badge/start line/table, `bug_report.yml`; merge; run `release.yml` on `main` with `prerelease=false`.

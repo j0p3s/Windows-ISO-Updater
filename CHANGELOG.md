@@ -1,5 +1,12 @@
 # Changelog
 
+## v4.8.2 — 2026-12-03
+
+**Stable release.** Documentation only; the program works exactly like 4.8.1.
+
+### Changed
+- `HANDOFF.md` describes the 4.7.5 to 4.8.1 work, the review results that were not acted on, and the next steps.
+
 ## v4.8.1 — 2026-12-03
 
 **Stable release.** Cleanup fixes found in a code review. Everything else works exactly like 4.8.0.
