@@ -1,5 +1,12 @@
 # Changelog
 
+## v4.8.3 — 2026-12-03
+
+**Stable release.** Fixes the updater. Everything else works exactly like 4.8.2.
+
+### Fixed
+- Updating from inside the program failed with "The checksum file of the release is not valid". GitHub serves the `.sha256` file as binary, and Windows PowerShell 5.1 returned bytes instead of text. The checksum is now decoded correctly. **Copies of 4.8.0 to 4.8.2 cannot update themselves:** download 4.8.3 from the release page once; later updates work.
+
 ## v4.8.2 — 2026-12-03
 
 **Stable release.** Documentation only; the program works exactly like 4.8.1.

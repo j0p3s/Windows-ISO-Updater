@@ -34,6 +34,7 @@ Check 'garbage version is not newer' (-not (Test-UpdateNewer 'abc' '4.7.5'))
 $h = ('ab' * 32)
 Check 'sha256sum line is read' ((Get-ExpectedSha256 "$h  file.cmd`n") -eq $h)
 Check 'upper case checksum is lowered' ((Get-ExpectedSha256 ($h.ToUpper() + ' *file.cmd')) -eq $h)
+Check 'checksum after a UTF-8 byte order mark is read' ((Get-ExpectedSha256 ([string][char]0xFEFF + "$h  file.cmd")) -eq $h)
 Check 'short or missing checksum is rejected' (($null -eq (Get-ExpectedSha256 'abc123 file')) -and ($null -eq (Get-ExpectedSha256 '')))
 
 # verified download, with Invoke-WebRequest replaced by files on disk
@@ -44,7 +45,8 @@ $good = "@echo off`r`n:: x`r`n#PS-BEGIN`r`n`$Script:AppVersion   = '9.1.2'`r`n"
 $Script:Served = @{}
 function Invoke-WebRequest { param($Uri, $OutFile, [switch]$UseBasicParsing, $TimeoutSec)
     $b = $Script:Served[$Uri]; if ($null -eq $b) { throw "404 $Uri" }
-    if ($OutFile) { [IO.File]::WriteAllText($OutFile, $b) } else { return [pscustomobject]@{ Content = $b } }
+    # like GitHub: the .sha256 asset arrives as bytes (octet-stream) in Windows PowerShell 5.1
+    if ($OutFile) { [IO.File]::WriteAllText($OutFile, $b) } elseif ($Uri -like '*.sha256' -and -not $Script:ShaAsText) { return [pscustomobject]@{ Content = [Text.Encoding]::UTF8.GetBytes($b) } } else { return [pscustomobject]@{ Content = $b } }
 }
 function Serve($content, $sha) { $Script:Served = @{ $i.Url = $content; $i.ShaUrl = "$sha  $($i.Name)" } }
 function Sha($t) { $f = Join-Path $tmp 'h.bin'; [IO.File]::WriteAllText($f, $t); (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant() }
@@ -52,7 +54,12 @@ function Dirs { @(Get-ChildItem (Join-Path $tmp 'tools') -Directory -Filter 'upd
 
 Serve $good (Sha $good)
 $p = Save-UpdateFile $i
-Check 'good download is accepted and kept' ((Test-Path -LiteralPath $p) -and (Dirs) -eq 1)
+Check 'good download is accepted when the checksum arrives as bytes' ((Test-Path -LiteralPath $p) -and (Dirs) -eq 1)
+Remove-Item -LiteralPath (Split-Path -Parent $p) -Recurse -Force
+$Script:ShaAsText = $true; $p = Save-UpdateFile $i; $Script:ShaAsText = $false
+Check 'checksum served as text is accepted too' (Test-Path -LiteralPath $p)
+Remove-Item -LiteralPath (Split-Path -Parent $p) -Recurse -Force
+$p = Save-UpdateFile $i
 Remove-OldUpdateFiles
 Check 'a fresh update folder is left alone' ((Dirs) -eq 1)
 Get-ChildItem (Join-Path $tmp 'tools') -Directory -Filter 'update-*' | ForEach-Object { $_.LastWriteTime = (Get-Date).AddHours(-2) }

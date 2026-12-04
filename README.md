@@ -1,8 +1,8 @@
 # Windows ISO Updater
 
-![version](https://img.shields.io/badge/version-4.8.2-2F9BFF) ![platform](https://img.shields.io/badge/Windows-10%20%7C%2011-8B5CF6) ![license](https://img.shields.io/badge/license-GPL--3.0-3DDC97) [![tests](https://github.com/j0p3s/Windows-ISO-Updater/actions/workflows/tests.yml/badge.svg)](https://github.com/j0p3s/Windows-ISO-Updater/actions/workflows/tests.yml) [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-ffdd00?logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/j0p3s)
+![version](https://img.shields.io/badge/version-4.8.3-2F9BFF) ![platform](https://img.shields.io/badge/Windows-10%20%7C%2011-8B5CF6) ![license](https://img.shields.io/badge/license-GPL--3.0-3DDC97) [![tests](https://github.com/j0p3s/Windows-ISO-Updater/actions/workflows/tests.yml/badge.svg)](https://github.com/j0p3s/Windows-ISO-Updater/actions/workflows/tests.yml) [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-ffdd00?logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/j0p3s)
 
-**Latest stable release:** [v4.8.2](https://github.com/j0p3s/Windows-ISO-Updater/releases/tag/v4.8.2) is a documentation-only update; everything else works the same as 4.8.1. [Download the app](https://github.com/j0p3s/Windows-ISO-Updater/releases/download/v4.8.2/Windows-ISO-updater-GUI_v4.8.2.cmd) and its [SHA-256](https://github.com/j0p3s/Windows-ISO-Updater/releases/download/v4.8.2/Windows-ISO-updater-GUI_v4.8.2.cmd.sha256). See the [changelog](CHANGELOG.md) for changes and upgrade steps.
+**Latest stable release:** [v4.8.3](https://github.com/j0p3s/Windows-ISO-Updater/releases/tag/v4.8.3) fixes the in-program updater (checksum file read as bytes); copies of 4.8.0-4.8.2 must be updated by hand once; everything else works the same as 4.8.2. [Download the app](https://github.com/j0p3s/Windows-ISO-Updater/releases/download/v4.8.3/Windows-ISO-updater-GUI_v4.8.3.cmd) and its [SHA-256](https://github.com/j0p3s/Windows-ISO-Updater/releases/download/v4.8.3/Windows-ISO-updater-GUI_v4.8.3.cmd.sha256). See the [changelog](CHANGELOG.md) for changes and upgrade steps.
 
 **One file. Double-click. Get a fully updated Windows 10 or Windows 11 ISO with your drivers, your signed NVIDIA mod, your answer file and your `$OEM$` folder baked in.**
 
@@ -51,7 +51,7 @@ Missing tools (`oscdimg`, `makecat`, `Inf2Cat`, `signtool`) are downloaded autom
 
 That's it. The new ISO lands in `C:\W10U\output` (the work folder can be changed under *Options*).
 
-The console line at start shows the version (`Starting Windows ISO Updater v4.8.2 ...`), then the console hides and the window opens.
+The console line at start shows the version (`Starting Windows ISO Updater v4.8.3 ...`), then the console hides and the window opens.
 
 **Updating:** download the new `Windows-ISO-updater-GUI_vX.X.X.cmd`, put it in the same folder and delete the old one (the file name changes with every version). Your settings, the `signing` folder and the work folder (unpacked media, updates, drivers) are kept — the tool picks up where you left off.
 
@@ -450,6 +450,7 @@ The full list of changes is in **[CHANGELOG.md](CHANGELOG.md)**; every release o
 
 | Version | Date | Highlights |
 |---|---|---|
+| **4.8.3** | 2026-12-03 | Fixes the in-program updater ("checksum file is not valid") |
 | **4.8.2** | 2026-12-03 | Documentation only (handoff notes) |
 | **4.8.1** | 2026-12-03 | Cleanup fixes: temporary signing certificate trust, failed-job mounts, update folders |
 | **4.8.0** | 2026-12-03 | Update checker and one-click verified updater (can be turned off in Options) |
