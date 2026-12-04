@@ -34,6 +34,7 @@ Check 'garbage version is not newer' (-not (Test-UpdateNewer 'abc' '4.7.5'))
 $h = ('ab' * 32)
 Check 'sha256sum line is read' ((Get-ExpectedSha256 "$h  file.cmd`n") -eq $h)
 Check 'upper case checksum is lowered' ((Get-ExpectedSha256 ($h.ToUpper() + ' *file.cmd')) -eq $h)
+Check 'checksum after a UTF-8 byte order mark is read' ((Get-ExpectedSha256 ([string][char]0xFEFF + "$h  file.cmd")) -eq $h)
 Check 'short or missing checksum is rejected' (($null -eq (Get-ExpectedSha256 'abc123 file')) -and ($null -eq (Get-ExpectedSha256 '')))
 
 # verified download, with Invoke-WebRequest replaced by files on disk

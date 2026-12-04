@@ -29,6 +29,8 @@ function Test-UpdateNewer([string]$Latest, [string]$Current) {
 
 # First 64-hex word of a "<hash>  <file name>" line (sha256sum format), or $null.
 function Get-ExpectedSha256([string]$Text) {
+    if ($null -eq $Text) { return $null }
+    $Text = $Text.TrimStart([char]0xFEFF)   # a UTF-8 byte order mark in front of the hash
     if ($Text -match '(?m)^\s*([0-9a-fA-F]{64})(\s|$)') { return $Matches[1].ToLowerInvariant() }
     return $null
 }
@@ -40,11 +42,11 @@ function Save-UpdateFile($Info) {
     $file = Join-Path $dir $Info.Name
     try {
         # GitHub serves the .sha256 asset as application/octet-stream: Windows PowerShell 5.1 then returns the bytes, not text
-        $raw = (Invoke-WebRequest -Uri $Info.ShaUrl -UseBasicParsing -TimeoutSec 60).Content
+        $raw = (Invoke-WebRequest -Uri $Info.ShaUrl -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop).Content
         $shaText = if ($raw -is [byte[]]) { [Text.Encoding]::UTF8.GetString($raw) } else { [string]$raw }
         $expected = Get-ExpectedSha256 $shaText
         if (-not $expected) { throw 'The checksum file of the release is not valid.' }
-        Invoke-WebRequest -Uri $Info.Url -OutFile $file -UseBasicParsing -TimeoutSec 300
+        Invoke-WebRequest -Uri $Info.Url -OutFile $file -UseBasicParsing -TimeoutSec 300 -ErrorAction Stop
         $got = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($got -ne $expected) { throw 'The download does not match its SHA-256 checksum.' }
         $head = [IO.File]::ReadAllText($file)
