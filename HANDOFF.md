@@ -11,6 +11,7 @@
 - Commits to GitHub must use the account noreply address (`<id>+j0p3s@users.noreply.github.com`), or the push is rejected with "email privacy restrictions".
 - **4.8.1** (PR #32): `Add-TempTrust`/`Remove-TempTrust` in `src/31_engine_sign.ps1` roll back and always close the LocalMachine stores (removal by the store's own matching certs; failures only warn); `Invoke-Job` catch in `src/32_engine_jobs.ps1` runs `Clear-Mounts` for Service/All when `mnt` exists; `Remove-OldUpdateFiles` only removes `tools/update-*` older than 1 hour. Reviewed with PAL (`openai/gpt-5.2` through OpenRouter).
 - Review results not acted on: the SHA-256 for the updater comes from the same release (needs a signed `.cmd` or an external checksum to improve); catalog pick by `LastWriteTime` in `src/31_engine_sign.ps1` (fallback path only); `build.py` fixed line ranges on `engine_v1.ps1`. A claim that the update helper's pre-quoted arguments break paths with spaces was tested and is false (works on Windows PowerShell 5.1).
+- **4.8.3** (PR #34, released 2026-12-03): `Save-UpdateFile` in `src/41_engine_update.ps1` decodes the `.sha256` asset when `Invoke-WebRequest` returns `byte[]`; `Get-ExpectedSha256` ignores a UTF-8 BOM; both downloads use `-ErrorAction Stop`. Found from a user screenshot ("The update failed: The checksum file of the release is not valid") when updating from 4.8.1. PAL (`openai/gpt-5.2` via OpenRouter) reviewed it and suggested the BOM and `-ErrorAction` changes. Copies of 4.8.0-4.8.2 cannot self-update (manual download once).
 - PAL notes: Gemini models are often 503/429/404; OpenRouter works with `openai/gpt-5.2`, while `anthropic/claude-opus-4.5` fails with 402 (credits). Rust port (rust-anything) was evaluated and rejected: WPF + DISM + Windows state does not fit record/replay; at most port one small pure piece as a CLI.
 - **v4.7.4 published** stable + latest on 2026-11-14: PR #29 squash-merged as `1408030`, then Actions -> release on `main` (`prerelease=false`). Assets: `.cmd` + `.sha256`; `.cmd` digest `sha256:b68ea469f52d58c0545d993f0a00683d0ebe74a740db0c7843c7840a3350b591`. Only v4.7.3 and v4.7.4 exist as releases.
 - Earlier: 4.7.3 added the heart icon button; on 2026-11-13 the owner deleted all older GitHub releases. README/CHANGELOG link to no deleted release.
@@ -35,6 +36,7 @@
 - On a Windows machine 7 suites fail even on unmodified `main` (automatic-languages, gui-engine, signing, sign-speed, sign-engines, install-check, service: they need Linux paths/tools). Compare against a clean `git worktree` of `HEAD` before blaming a change; CI on Linux is the reference.
 - The update check is not tested against the real GitHub API; unit tests stub `Invoke-WebRequest`. The WPF button/dialogs were not exercised in a live window.
 - New colours in XAML or `New-Brush` need an entry in `$Script:LightColors` (`src/50_gui.ps1`), or `theme.tests.ps1` fails; the coffee button maps `FFDD00`/`1A1A1A` to themselves.
+- Unit-test stubs hid a real-world type: the update test faked `Invoke-WebRequest` `.Content` as text, but GitHub serves `.sha256` as octet-stream, so PS 5.1 returns `byte[]` (4.8.0-4.8.2 shipped broken). Stubs must return what the real service returns; check new network code once against the real endpoint in `powershell.exe` (5.1), not only `pwsh`.
 - Older: `@()` around a `New-Object List[object]` broke startup on Windows (4.2.0/4.3.0) while tests passed — tests on PS7 don't catch PS5.1 issues.
 - Older (4.7.0): forcing HTTP language-pack URLs to HTTPS → `SEC_E_WRONG_PRINCIPAL`; keep the URL from UUP metadata as-is.
 
@@ -51,7 +53,7 @@
 - `Windows-ISO-updater-GUI_v4.8.0.cmd` — generated; never edit.
 
 ## 6. Next steps
-1. Wait for the owner's next request. Verify the **Update available** button/prompt and the helper swap in a live Windows window (both themes, `.cmd` in a protected folder).
+1. Wait for the owner's next request. When the next release exists, confirm the in-program update works from a 4.8.3 copy (button, prompt, SHA-256 check, swap, restart) in a live Windows window, both themes, and with the `.cmd` in a protected folder.
 2. If old tags still exist after the release cleanup, ask the owner before deleting them (they keep the history findable; release-note compare links use them).
 3. For any change, first: `git fetch origin main && git checkout -B ccr-0ebf53e0-gw0121 origin/main`, then `git merge -s ours origin/ccr-0ebf53e0-gw0121`.
 4. Before any release, run `python3 src/isohashes.py`. Stable release: bump version, CHANGELOG `## vX.Y.Z — date` starting `**Stable release.**`, README badge/start line/table, `bug_report.yml`; merge; run `release.yml` on `main` with `prerelease=false`.
