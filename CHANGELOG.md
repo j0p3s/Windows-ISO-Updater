@@ -1,5 +1,18 @@
 # Changelog
 
+## v4.8.4 — 2026-12-06
+
+**Stable release.** Hardening found by a review of 4.8.3; everything else works exactly like it.
+
+### Changed
+- The updater only accepts downloads (and the checksum file) that end on GitHub servers over HTTPS, even after redirects; anything else is refused.
+- The update check says why it failed: GitHub limit reached, proxy needs a sign-in, unexpected answer (a login page of the network) or no connection. Translated in German, Spanish, French, Italian and Portuguese.
+- Version compare understands pre-release suffixes (`4.9.0-beta1` ranks below `4.9.0`) instead of silently reporting no update.
+- The ISO check waits for the drive letter of the mounted ISO (up to 15 s) instead of a fixed 2 s pause, and a failing dismount no longer hides the real error.
+
+### Tests
+- New checks for versions, allowed download hosts, failure reasons and a redirected download; the swap helper is run for real on dummy files in a folder with spaces.
+
 ## v4.8.3 — 2026-12-03
 
 **Stable release.** Fixes the updater. Everything else works exactly like 4.8.2.

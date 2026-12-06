@@ -101,13 +101,20 @@ function Test-IsoFolderSignatures([string]$Root) {
 function Invoke-WithMountedIso([string]$Iso, [scriptblock]$Do) {
     $img = Get-DiskImage -ImagePath $Iso
     $was = [bool]$img.Attached
-    if (-not $was) { $img = Mount-DiskImage -ImagePath $Iso -PassThru; Start-Sleep -Seconds 2 }
+    if (-not $was) {
+        $img = Mount-DiskImage -ImagePath $Iso -PassThru
+        for ($i = 0; $i -lt 30; $i++) {   # wait up to ~15 s for the drive letter instead of a fixed pause
+            Start-Sleep -Milliseconds 500
+            $v = $img | Get-Volume -ErrorAction SilentlyContinue
+            if ($v -and $v.DriveLetter) { break }
+        }
+    }
     try {
         $vol = $img | Get-Volume
         if (-not $vol.DriveLetter) { throw 'The ISO mounted without a drive letter (auto-mount disabled?).' }
         return (& $Do "$($vol.DriveLetter):\")
     } finally {
-        if (-not $was) { Dismount-DiskImage -ImagePath $Iso | Out-Null }
+        if (-not $was) { Dismount-DiskImage -ImagePath $Iso -ErrorAction SilentlyContinue | Out-Null }
     }
 }
 # Checks $Iso; the result is in $Script:S.IsoCheck. Status:

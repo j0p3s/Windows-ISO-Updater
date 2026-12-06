@@ -1,6 +1,6 @@
 @echo off
 :: ===========================================================================
-::  Windows-ISO-updater-GUI_v4.8.3.cmd  -  one file, graphical interface
+::  Windows-ISO-updater-GUI_v4.8.4.cmd  -  one file, graphical interface
 ::  Windows ISO Updater: the file name carries the version (vX.X.X).
 ::  - unpacks a Windows 10 or Windows 11 ISO and detects its build
 ::  - downloads its updates from the Microsoft Update Catalog
@@ -29,7 +29,7 @@ exit /b
 
 :admin_ok
 set "W10U_SELF=%~f0"
-echo Starting Windows ISO Updater v4.8.3 ...  (this window hides when the program opens)
+echo Starting Windows ISO Updater v4.8.4 ...  (this window hides when the program opens)
 "%PSEXE%" -NoProfile -STA -ExecutionPolicy Bypass -Command "$t=[IO.File]::ReadAllText($env:W10U_SELF);$i=$t.IndexOf('#'+'PS-BEGIN');Invoke-Expression $t.Substring($i)"
 if errorlevel 1 pause
 exit /b
@@ -45,7 +45,7 @@ $ProgressPreference    = 'SilentlyContinue'
 
 $Script:AppName      = 'Windows-ISO-Updater'
 $Script:AppTitle     = 'Windows ISO Updater'
-$Script:AppVersion   = '4.8.3'
+$Script:AppVersion   = '4.8.4'
 $Script:Root         = Split-Path -Parent $env:W10U_SELF
 $ToolsDir            = Join-Path $Script:Root 'tools'
 $IsoPath             = $null
@@ -1541,13 +1541,20 @@ function Test-IsoFolderSignatures([string]$Root) {
 function Invoke-WithMountedIso([string]$Iso, [scriptblock]$Do) {
     $img = Get-DiskImage -ImagePath $Iso
     $was = [bool]$img.Attached
-    if (-not $was) { $img = Mount-DiskImage -ImagePath $Iso -PassThru; Start-Sleep -Seconds 2 }
+    if (-not $was) {
+        $img = Mount-DiskImage -ImagePath $Iso -PassThru
+        for ($i = 0; $i -lt 30; $i++) {   # wait up to ~15 s for the drive letter instead of a fixed pause
+            Start-Sleep -Milliseconds 500
+            $v = $img | Get-Volume -ErrorAction SilentlyContinue
+            if ($v -and $v.DriveLetter) { break }
+        }
+    }
     try {
         $vol = $img | Get-Volume
         if (-not $vol.DriveLetter) { throw 'The ISO mounted without a drive letter (auto-mount disabled?).' }
         return (& $Do "$($vol.DriveLetter):\")
     } finally {
-        if (-not $was) { Dismount-DiskImage -ImagePath $Iso | Out-Null }
+        if (-not $was) { Dismount-DiskImage -ImagePath $Iso -ErrorAction SilentlyContinue | Out-Null }
     }
 }
 # Checks $Iso; the result is in $Script:S.IsoCheck. Status:
@@ -2873,8 +2880,48 @@ function ConvertTo-UpdateInfo([string]$Json) {
     return @{ Version = $ver; Tag = $tag; Name = $name; Url = $base + $name; ShaUrl = $base + $name + '.sha256'; Notes = $notes; Page = "https://github.com/$($Script:UpdateRepo)/releases/tag/$tag" }
 }
 
+# True when $Latest is newer than $Current. A pre-release suffix ("4.9.0-beta1") ranks below the same number without it.
 function Test-UpdateNewer([string]$Latest, [string]$Current) {
-    try { return ([version]$Latest -gt [version]$Current) } catch { return $false }
+    try {
+        $l = ([string]$Latest).Trim() -replace '^v', ''; $c = ([string]$Current).Trim() -replace '^v', ''
+        $lp = $l -match '-'; $cp = $c -match '-'
+        $lv = [version]($l -replace '[-+].*$', ''); $cv = [version]($c -replace '[-+].*$', '')
+        if ($lv -ne $cv) { return ($lv -gt $cv) }
+        return ($cp -and -not $lp)   # same number: only a final release replaces a pre-release
+    } catch { return $false }
+}
+
+# Only these hosts may serve an update (GitHub redirects release assets to its download servers).
+function Test-UpdateUri($Uri) {
+    try {
+        $u = [Uri]"$Uri"
+        if ($u.Scheme -ne 'https') { return $false }
+        return (@('github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com') -contains $u.Host.ToLowerInvariant())
+    } catch { return $false }
+}
+
+# Address the answer really came from after redirects (Windows PowerShell 5.1 and PowerShell 7 differ), or $null.
+function Get-ResponseUri($Response) {
+    try {
+        $b = $Response.BaseResponse
+        if ($b.ResponseUri) { return $b.ResponseUri }
+        if ($b.RequestMessage) { return $b.RequestMessage.RequestUri }
+    } catch { }
+    return $null
+}
+
+# Reason code why the release lookup failed: limit, proxy, unexpected or offline. $Err = the exception (or $null), $Text = what came back (or $null).
+function Get-UpdateFailureText($Err, [string]$Text) {
+    $code = 0
+    $e = $Err
+    while ($e) {
+        try { if ($e.Response -and $e.Response.StatusCode) { $code = [int]$e.Response.StatusCode; break } } catch { }
+        $e = $e.InnerException
+    }
+    if ($code -eq 403 -or $code -eq 429) { return 'limit' }
+    if ($code -eq 407) { return 'proxy' }
+    if (-not $Err -and $Text) { return 'unexpected' }
+    return 'offline'
 }
 
 # First 64-hex word of a "<hash>  <file name>" line (sha256sum format), or $null.
@@ -2892,11 +2939,16 @@ function Save-UpdateFile($Info) {
     $file = Join-Path $dir $Info.Name
     try {
         # GitHub serves the .sha256 asset as application/octet-stream: Windows PowerShell 5.1 then returns the bytes, not text
-        $raw = (Invoke-WebRequest -Uri $Info.ShaUrl -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop).Content
+        $shaResp = Invoke-WebRequest -Uri $Info.ShaUrl -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
+        $shaFinal = Get-ResponseUri $shaResp
+        if ($shaFinal -and -not (Test-UpdateUri $shaFinal)) { throw 'The checksum came from an unexpected address.' }
+        $raw = $shaResp.Content
         $shaText = if ($raw -is [byte[]]) { [Text.Encoding]::UTF8.GetString($raw) } else { [string]$raw }
         $expected = Get-ExpectedSha256 $shaText
         if (-not $expected) { throw 'The checksum file of the release is not valid.' }
-        Invoke-WebRequest -Uri $Info.Url -OutFile $file -UseBasicParsing -TimeoutSec 300 -ErrorAction Stop
+        $dl = Invoke-WebRequest -Uri $Info.Url -OutFile $file -UseBasicParsing -TimeoutSec 300 -ErrorAction Stop -PassThru
+        $final = Get-ResponseUri $dl
+        if ($final -and -not (Test-UpdateUri $final)) { throw 'The download came from an unexpected address.' }
         $got = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($got -ne $expected) { throw 'The download does not match its SHA-256 checksum.' }
         $head = [IO.File]::ReadAllText($file)
@@ -6166,7 +6218,7 @@ __RES__
           <TextBlock Text="W10" Foreground="White" FontWeight="Bold" FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center"/>
         </Border>
         <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
-          <TextBlock FontSize="15" FontWeight="SemiBold"><Run Text="Windows ISO Updater"/><Run x:Name="VerRun" Text="  v4.8.3" Foreground="#5B6478" FontWeight="Normal" FontSize="12"/></TextBlock>
+          <TextBlock FontSize="15" FontWeight="SemiBold"><Run Text="Windows ISO Updater"/><Run x:Name="VerRun" Text="  v4.8.4" Foreground="#5B6478" FontWeight="Normal" FontSize="12"/></TextBlock>
           <TextBlock Text="updates + drivers + signed NVIDIA mods + autounattend + $OEM$  ->  bootable ISO" Foreground="#8A94A8" FontSize="11"/>
         </StackPanel>
       </StackPanel>
@@ -7220,6 +7272,9 @@ File	Ficheiro
 Code	C&#xF3;digo
 Arch	Arquitetura
 Older	Antiga
+Could not check for updates (GitHub limit reached, try again later).	N&#xE3;o foi poss&#xED;vel procurar atualiza&#xE7;&#xF5;es (limite do GitHub atingido, tente mais tarde).
+Could not check for updates (the proxy needs a sign-in).	N&#xE3;o foi poss&#xED;vel procurar atualiza&#xE7;&#xF5;es (o proxy pede in&#xED;cio de sess&#xE3;o).
+Could not check for updates (unexpected answer, a login page of the network?).	N&#xE3;o foi poss&#xED;vel procurar atualiza&#xE7;&#xF5;es (resposta inesperada, p&#xE1;gina de login da rede?).
 Could not check for updates (no connection to GitHub).	N&#xE3;o foi poss&#xED;vel procurar atualiza&#xE7;&#xF5;es (sem liga&#xE7;&#xE3;o ao GitHub).
 You are up to date (v{0}).	Est&#xE1; atualizado (v{0}).
 Finish or stop the running job before updating.	Termine ou pare a tarefa em curso antes de atualizar.
@@ -7628,6 +7683,9 @@ File	Archivo
 Code	C&#xF3;digo
 Arch	Arquitectura
 Older	Antigua
+Could not check for updates (GitHub limit reached, try again later).	No se pudo buscar actualizaciones (l&#xED;mite de GitHub alcanzado, int&#xE9;ntelo m&#xE1;s tarde).
+Could not check for updates (the proxy needs a sign-in).	No se pudo buscar actualizaciones (el proxy requiere inicio de sesi&#xF3;n).
+Could not check for updates (unexpected answer, a login page of the network?).	No se pudo buscar actualizaciones (respuesta inesperada, &#xBF;p&#xE1;gina de acceso de la red?).
 Could not check for updates (no connection to GitHub).	No se pudo buscar actualizaciones (sin conexi&#xF3;n con GitHub).
 You are up to date (v{0}).	Est&#xE1; al d&#xED;a (v{0}).
 Finish or stop the running job before updating.	Termine o detenga el trabajo en curso antes de actualizar.
@@ -8036,6 +8094,9 @@ File	Fichier
 Code	Code
 Arch	Architecture
 Older	Ancienne
+Could not check for updates (GitHub limit reached, try again later).	Impossible de rechercher les mises &#xE0; jour (limite GitHub atteinte, r&#xE9;essayez plus tard).
+Could not check for updates (the proxy needs a sign-in).	Impossible de rechercher les mises &#xE0; jour (le proxy demande une connexion).
+Could not check for updates (unexpected answer, a login page of the network?).	Impossible de rechercher les mises &#xE0; jour (r&#xE9;ponse inattendue, page de connexion du r&#xE9;seau ?).
 Could not check for updates (no connection to GitHub).	Impossible de rechercher les mises &#xE0; jour (pas de connexion &#xE0; GitHub).
 You are up to date (v{0}).	Vous &#xEA;tes &#xE0; jour (v{0}).
 Finish or stop the running job before updating.	Terminez ou arr&#xEA;tez la t&#xE2;che en cours avant de mettre &#xE0; jour.
@@ -8444,6 +8505,9 @@ File	Datei
 Code	Code
 Arch	Architektur
 Older	&#xC4;lter
+Could not check for updates (GitHub limit reached, try again later).	Die Suche nach Updates war nicht m&#xF6;glich (GitHub-Limit erreicht, sp&#xE4;ter erneut versuchen).
+Could not check for updates (the proxy needs a sign-in).	Die Suche nach Updates war nicht m&#xF6;glich (der Proxy verlangt eine Anmeldung).
+Could not check for updates (unexpected answer, a login page of the network?).	Die Suche nach Updates war nicht m&#xF6;glich (unerwartete Antwort, evtl. Anmeldeseite des Netzwerks).
 Could not check for updates (no connection to GitHub).	Die Suche nach Updates war nicht m&#xF6;glich (keine Verbindung zu GitHub).
 You are up to date (v{0}).	Sie sind auf dem neuesten Stand (v{0}).
 Finish or stop the running job before updating.	Beenden oder stoppen Sie die laufende Aufgabe vor dem Update.
@@ -8852,6 +8916,9 @@ File	File
 Code	Codice
 Arch	Architettura
 Older	Pi&#xF9; vecchio
+Could not check for updates (GitHub limit reached, try again later).	Impossibile cercare aggiornamenti (limite di GitHub raggiunto, riprova pi&#xF9; tardi).
+Could not check for updates (the proxy needs a sign-in).	Impossibile cercare aggiornamenti (il proxy richiede l'accesso).
+Could not check for updates (unexpected answer, a login page of the network?).	Impossibile cercare aggiornamenti (risposta inattesa, pagina di accesso della rete?).
 Could not check for updates (no connection to GitHub).	Impossibile cercare aggiornamenti (nessuna connessione a GitHub).
 You are up to date (v{0}).	Sei aggiornato (v{0}).
 Finish or stop the running job before updating.	Termina o interrompi l'attivit&#xE0; in corso prima di aggiornare.
@@ -9668,7 +9735,16 @@ function Start-UpdateCheck([bool]$Manual) {
         $Script:UpdTask = $Script:UpdClient.DownloadStringTaskAsync([Uri]$Script:UpdateApiUrl)
     } catch {
         $Script:UpdTask = $null
-        if ($Manual) { Show-Msg (T 'Could not check for updates (no connection to GitHub).') 'Warning' }
+        if ($Manual) { Show-Msg (Get-UpdateFailureMsg (Get-UpdateFailureText $_.Exception $null)) 'Warning' }
+    }
+}
+# Interface text for a failure code from Get-UpdateFailureText.
+function Get-UpdateFailureMsg([string]$Code) {
+    switch ($Code) {
+        'limit'      { return (T 'Could not check for updates (GitHub limit reached, try again later).') }
+        'proxy'      { return (T 'Could not check for updates (the proxy needs a sign-in).') }
+        'unexpected' { return (T 'Could not check for updates (unexpected answer, a login page of the network?).') }
+        default      { return (T 'Could not check for updates (no connection to GitHub).') }
     }
 }
 # Called by the interface timer.
@@ -9685,7 +9761,8 @@ function Step-UpdateCheck {
     if (-not $t.IsFaulted -and -not $t.IsCanceled) { $info = ConvertTo-UpdateInfo $t.Result }
     try { $Script:UpdClient.Dispose() } catch { }
     if (-not $info) {
-        if ($manual) { Show-Msg (T 'Could not check for updates (no connection to GitHub).') 'Warning' }
+        $why = if ($t.IsFaulted) { Get-UpdateFailureText $t.Exception $null } elseif ($t.IsCanceled) { Get-UpdateFailureText $null $null } else { Get-UpdateFailureText $null ([string]$t.Result) }
+        if ($manual) { Show-Msg (Get-UpdateFailureMsg $why) 'Warning' }
         return
     }
     if (-not (Test-UpdateNewer $info.Version $Script:AppVersion)) {
