@@ -12,7 +12,16 @@ function Start-UpdateCheck([bool]$Manual) {
         $Script:UpdTask = $Script:UpdClient.DownloadStringTaskAsync([Uri]$Script:UpdateApiUrl)
     } catch {
         $Script:UpdTask = $null
-        if ($Manual) { Show-Msg (T 'Could not check for updates (no connection to GitHub).') 'Warning' }
+        if ($Manual) { Show-Msg (Get-UpdateFailureMsg (Get-UpdateFailureText $_.Exception $null)) 'Warning' }
+    }
+}
+# Interface text for a failure code from Get-UpdateFailureText.
+function Get-UpdateFailureMsg([string]$Code) {
+    switch ($Code) {
+        'limit'      { return (T 'Could not check for updates (GitHub limit reached, try again later).') }
+        'proxy'      { return (T 'Could not check for updates (the proxy needs a sign-in).') }
+        'unexpected' { return (T 'Could not check for updates (unexpected answer, a login page of the network?).') }
+        default      { return (T 'Could not check for updates (no connection to GitHub).') }
     }
 }
 # Called by the interface timer.
@@ -29,7 +38,8 @@ function Step-UpdateCheck {
     if (-not $t.IsFaulted -and -not $t.IsCanceled) { $info = ConvertTo-UpdateInfo $t.Result }
     try { $Script:UpdClient.Dispose() } catch { }
     if (-not $info) {
-        if ($manual) { Show-Msg (T 'Could not check for updates (no connection to GitHub).') 'Warning' }
+        $why = if ($t.IsFaulted) { Get-UpdateFailureText $t.Exception $null } elseif ($t.IsCanceled) { Get-UpdateFailureText $null $null } else { Get-UpdateFailureText $null ([string]$t.Result) }
+        if ($manual) { Show-Msg (Get-UpdateFailureMsg $why) 'Warning' }
         return
     }
     if (-not (Test-UpdateNewer $info.Version $Script:AppVersion)) {

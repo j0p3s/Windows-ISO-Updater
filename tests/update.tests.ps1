@@ -30,6 +30,17 @@ Check 'same version is not newer' (-not (Test-UpdateNewer '4.7.5' '4.7.5'))
 Check 'older is not newer' (-not (Test-UpdateNewer '4.7.4' '4.7.5'))
 Check '4.7.10 is newer than 4.7.9 (numeric, not text)' (Test-UpdateNewer '4.7.10' '4.7.9')
 Check 'garbage version is not newer' (-not (Test-UpdateNewer 'abc' '4.7.5'))
+Check 'final release replaces its own pre-release' (Test-UpdateNewer '4.9.0' '4.9.0-beta1')
+Check 'pre-release of a newer number is newer than the current release' (Test-UpdateNewer '4.9.0-beta1' '4.8.3')
+Check 'running a pre-release is not older than itself' (-not (Test-UpdateNewer '4.9.0-beta1' '4.9.0-beta1'))
+Check 'current pre-release does not break the compare' (-not (Test-UpdateNewer '4.8.3' '4.9.0-beta1'))
+Check '4.10.0 is newer than 4.9.0' (Test-UpdateNewer '4.10.0' '4.9.0')
+Check 'GitHub hosts are accepted' ((Test-UpdateUri 'https://github.com/a/b') -and (Test-UpdateUri 'https://objects.githubusercontent.com/x') -and (Test-UpdateUri 'https://release-assets.githubusercontent.com/x'))
+Check 'other hosts, http and look-alikes are refused' (-not ((Test-UpdateUri 'http://github.com/a') -or (Test-UpdateUri 'https://evil.example/a') -or (Test-UpdateUri 'https://github.com.evil.example/a') -or (Test-UpdateUri 'garbage')))
+Check 'rate limit gets its own text' ((Get-UpdateFailureText ([pscustomobject]@{ Response = [pscustomobject]@{ StatusCode = 403 }; InnerException = $null }) $null) -eq 'limit')
+Check 'proxy sign-in gets its own text' ((Get-UpdateFailureText ([pscustomobject]@{ Response = [pscustomobject]@{ StatusCode = 407 }; InnerException = $null }) $null) -eq 'proxy')
+Check 'a non-release answer is reported as unexpected' ((Get-UpdateFailureText $null '<html>login</html>') -eq 'unexpected')
+Check 'no answer is reported as no connection' ((Get-UpdateFailureText $null $null) -eq 'offline')
 
 $h = ('ab' * 32)
 Check 'sha256sum line is read' ((Get-ExpectedSha256 "$h  file.cmd`n") -eq $h)
@@ -43,10 +54,10 @@ New-Item -ItemType Directory -Path (Join-Path $tmp 'tools') -Force | Out-Null
 $Script:Root = $tmp
 $good = "@echo off`r`n:: x`r`n#PS-BEGIN`r`n`$Script:AppVersion   = '9.1.2'`r`n"
 $Script:Served = @{}
-function Invoke-WebRequest { param($Uri, $OutFile, [switch]$UseBasicParsing, $TimeoutSec)
+function Invoke-WebRequest { param($Uri, $OutFile, [switch]$UseBasicParsing, $TimeoutSec, [switch]$PassThru)
     $b = $Script:Served[$Uri]; if ($null -eq $b) { throw "404 $Uri" }
     # like GitHub: the .sha256 asset arrives as bytes (octet-stream) in Windows PowerShell 5.1
-    if ($OutFile) { [IO.File]::WriteAllText($OutFile, $b) } elseif ($Uri -like '*.sha256' -and -not $Script:ShaAsText) { return [pscustomobject]@{ Content = [Text.Encoding]::UTF8.GetBytes($b) } } else { return [pscustomobject]@{ Content = $b } }
+    if ($OutFile) { [IO.File]::WriteAllText($OutFile, $b); if ($PassThru) { return [pscustomobject]@{ BaseResponse = [pscustomobject]@{ ResponseUri = $(if ($Script:FinalUri) { [Uri]$Script:FinalUri } else { [Uri]$Uri }) } } } } elseif ($Uri -like '*.sha256' -and -not $Script:ShaAsText) { return [pscustomobject]@{ Content = [Text.Encoding]::UTF8.GetBytes($b) } } else { return [pscustomobject]@{ Content = $b } }
 }
 function Serve($content, $sha) { $Script:Served = @{ $i.Url = $content; $i.ShaUrl = "$sha  $($i.Name)" } }
 function Sha($t) { $f = Join-Path $tmp 'h.bin'; [IO.File]::WriteAllText($f, $t); (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant() }
@@ -81,6 +92,41 @@ Check 'file that is not this program is refused' ($threw -and (Dirs) -eq 0)
 Serve $good 'zzzz'
 $threw = $false; try { Save-UpdateFile $i | Out-Null } catch { $threw = $true }
 Check 'invalid checksum file is refused' ($threw -and (Dirs) -eq 0)
+
+Serve $good (Sha $good)
+$Script:FinalUri = 'https://evil.example/x.cmd'
+$threw = $false; try { Save-UpdateFile $i | Out-Null } catch { $threw = $true }
+Check 'download redirected to another host is refused and cleaned up' ($threw -and (Dirs) -eq 0)
+$Script:FinalUri = 'https://objects.githubusercontent.com/x.cmd'
+$p = Save-UpdateFile $i
+Check 'redirect to the GitHub download server is accepted' (Test-Path -LiteralPath $p)
+Remove-Item -LiteralPath (Split-Path -Parent $p) -Recurse -Force
+$Script:FinalUri = $null
+
+# the swap helper, run for real on dummy files in a folder with spaces (Windows only: it starts the new .cmd)
+if ($env:OS -eq 'Windows_NT') {
+    $srcText = [IO.File]::ReadAllText($src)
+    $m = [regex]::Match($srcText, "(?s)\$script = @'?
+(.*?)?
+'@")
+    Check 'helper script is found in the engine' $m.Success
+    $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    foreach ($case in @(@{ N = 'versioned old file is replaced'; Old = 'Windows-ISO-updater-GUI_v9.1.1.cmd'; Gone = $true }, @{ N = 'renamed old file is kept'; Old = 'my copy.cmd'; Gone = $false })) {
+        $d = Join-Path $tmp 'swap dir with spaces'; Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue
+        $up = Join-Path $d 'update-x'; New-Item -ItemType Directory -Path $up -Force | Out-Null
+        $helperPath = Join-Path $up 'apply-update.ps1'; Set-Content -LiteralPath $helperPath -Value $m.Groups[1].Value -Encoding UTF8
+        $new = Join-Path $up 'Windows-ISO-updater-GUI_v9.1.2.cmd'; Set-Content -LiteralPath $new -Value '@echo off' -Encoding ASCII
+        Add-Content -LiteralPath $new -Value 'echo started> "%~dp0started.flag"' -Encoding ASCII
+        $old = Join-Path $d $case.Old; Set-Content -LiteralPath $old -Value 'old' -Encoding ASCII
+        $dest = Join-Path $d 'Windows-ISO-updater-GUI_v9.1.2.cmd'
+        $args2 = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $helperPath + '"'), '-WaitFor', '0', '-New', ('"' + $new + '"'), '-Old', ('"' + $old + '"'), '-Dest', ('"' + $dest + '"'), '-RemoveOld', $(if ($case.Gone) { '1' } else { '0' }))
+        Start-Process -FilePath $ps -ArgumentList $args2 -WindowStyle Hidden -Wait
+        Check ("helper: $($case.N) - new file in place") ((Test-Path -LiteralPath $dest) -and ((Get-Content -LiteralPath $dest -Raw) -match 'started'))
+        Check ("helper: $($case.N) - old file " + $(if ($case.Gone) { 'removed' } else { 'kept' })) ((Test-Path -LiteralPath $old) -ne $case.Gone)
+        $flag = Join-Path $d 'started.flag'; for ($k = 0; $k -lt 40 -and -not (Test-Path -LiteralPath $flag); $k++) { Start-Sleep -Milliseconds 250 }
+        Check ("helper: $($case.N) - new version was started") (Test-Path -LiteralPath $flag)
+    }
+}
 
 Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 if ($fails) { Microsoft.PowerShell.Utility\Write-Host "$fails check(s) failed"; exit 1 }

@@ -23,8 +23,48 @@ function ConvertTo-UpdateInfo([string]$Json) {
     return @{ Version = $ver; Tag = $tag; Name = $name; Url = $base + $name; ShaUrl = $base + $name + '.sha256'; Notes = $notes; Page = "https://github.com/$($Script:UpdateRepo)/releases/tag/$tag" }
 }
 
+# True when $Latest is newer than $Current. A pre-release suffix ("4.9.0-beta1") ranks below the same number without it.
 function Test-UpdateNewer([string]$Latest, [string]$Current) {
-    try { return ([version]$Latest -gt [version]$Current) } catch { return $false }
+    try {
+        $l = ([string]$Latest).Trim() -replace '^v', ''; $c = ([string]$Current).Trim() -replace '^v', ''
+        $lp = $l -match '-'; $cp = $c -match '-'
+        $lv = [version]($l -replace '[-+].*$', ''); $cv = [version]($c -replace '[-+].*$', '')
+        if ($lv -ne $cv) { return ($lv -gt $cv) }
+        return ($cp -and -not $lp)   # same number: only a final release replaces a pre-release
+    } catch { return $false }
+}
+
+# Only these hosts may serve an update (GitHub redirects release assets to its download servers).
+function Test-UpdateUri($Uri) {
+    try {
+        $u = [Uri]"$Uri"
+        if ($u.Scheme -ne 'https') { return $false }
+        return (@('github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com') -contains $u.Host.ToLowerInvariant())
+    } catch { return $false }
+}
+
+# Address the answer really came from after redirects (Windows PowerShell 5.1 and PowerShell 7 differ), or $null.
+function Get-ResponseUri($Response) {
+    try {
+        $b = $Response.BaseResponse
+        if ($b.ResponseUri) { return $b.ResponseUri }
+        if ($b.RequestMessage) { return $b.RequestMessage.RequestUri }
+    } catch { }
+    return $null
+}
+
+# Reason code why the release lookup failed: limit, proxy, unexpected or offline. $Err = the exception (or $null), $Text = what came back (or $null).
+function Get-UpdateFailureText($Err, [string]$Text) {
+    $code = 0
+    $e = $Err
+    while ($e) {
+        try { if ($e.Response -and $e.Response.StatusCode) { $code = [int]$e.Response.StatusCode; break } } catch { }
+        $e = $e.InnerException
+    }
+    if ($code -eq 403 -or $code -eq 429) { return 'limit' }
+    if ($code -eq 407) { return 'proxy' }
+    if (-not $Err -and $Text) { return 'unexpected' }
+    return 'offline'
 }
 
 # First 64-hex word of a "<hash>  <file name>" line (sha256sum format), or $null.
@@ -42,11 +82,16 @@ function Save-UpdateFile($Info) {
     $file = Join-Path $dir $Info.Name
     try {
         # GitHub serves the .sha256 asset as application/octet-stream: Windows PowerShell 5.1 then returns the bytes, not text
-        $raw = (Invoke-WebRequest -Uri $Info.ShaUrl -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop).Content
+        $shaResp = Invoke-WebRequest -Uri $Info.ShaUrl -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
+        $shaFinal = Get-ResponseUri $shaResp
+        if ($shaFinal -and -not (Test-UpdateUri $shaFinal)) { throw 'The checksum came from an unexpected address.' }
+        $raw = $shaResp.Content
         $shaText = if ($raw -is [byte[]]) { [Text.Encoding]::UTF8.GetString($raw) } else { [string]$raw }
         $expected = Get-ExpectedSha256 $shaText
         if (-not $expected) { throw 'The checksum file of the release is not valid.' }
-        Invoke-WebRequest -Uri $Info.Url -OutFile $file -UseBasicParsing -TimeoutSec 300 -ErrorAction Stop
+        $dl = Invoke-WebRequest -Uri $Info.Url -OutFile $file -UseBasicParsing -TimeoutSec 300 -ErrorAction Stop -PassThru
+        $final = Get-ResponseUri $dl
+        if ($final -and -not (Test-UpdateUri $final)) { throw 'The download came from an unexpected address.' }
         $got = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($got -ne $expected) { throw 'The download does not match its SHA-256 checksum.' }
         $head = [IO.File]::ReadAllText($file)
